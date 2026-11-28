@@ -2,11 +2,12 @@
 
 ## 总体状态
 
-第 05 节初始化任务、第 06 节 CLI Runtime 和第 07 节 Chat 已完成。Chat
-已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local 续聊、保存失败和重启中断
-恢复。Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，
-并在显式加载受信任本机配置后完成一次真实模型冒烟，取得 `succeeded` 结果、
-线程 UUID 和 Token 用量。
+第 05 节初始化、第 06 节 CLI Runtime、第 07 节 Chat 和第 08 节任务调度与
+Watchdog 已完成。Chat 已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
+续聊、保存失败和重启中断恢复。Task 已接入持久化队列、唯一 Task Run、
+Scheduler/Worker/Watchdog、受控模板、事件、用量、交付文件和独立审阅。
+Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，并在显式
+加载受信任本机配置后完成一次真实模型冒烟。
 生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
 [待确认问题](open-questions.md)。
 
@@ -46,6 +47,13 @@
 | 完成 | Chat 故障处理 | 取消、断线、保存失败重试、重启 service_interrupted 阻塞 |
 | 完成 | Chat 页面与代理 | 会话、消息、流式、停止、安全文本、Nginx 无缓冲 |
 | 完成 | Chat 自动化测试 | 后端 51 passed（1 Docker 项跳过），前端 8 passed |
+| 完成 | Task 数据迁移 | Task、唯一 Task Run、Event、Usage、Artifact 从空库迁移 |
+| 完成 | Task 调度 | 先保存 queued、立即唤醒、周期兜底、条件领取和本实例并发上限 |
+| 完成 | Task Worker | 独立工作区、受控模板、独占 Runtime 事件、结果/用量/文件保存 |
+| 完成 | Task Watchdog | 无输出提醒去重、总时限停止、句柄期限和重启中断恢复 |
+| 完成 | Task API | 创建、列表、详情、事件游标、取消、模板、文件、下载和审阅 |
+| 完成 | Task 页面 | 创建预填、状态筛选、3 秒轮询、停止、过程、结果、文件、用量和审阅 |
+| 完成 | Task 自动化测试 | 后端 63 passed（1 Docker 项跳过），前端 9 passed |
 
 ## 主要交付
 

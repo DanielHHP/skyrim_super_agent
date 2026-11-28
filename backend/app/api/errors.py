@@ -5,12 +5,24 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.response import respond
 from app.chat.errors import ChatServiceError
+from app.tasks.errors import TaskServiceError
 
 
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ChatServiceError)
     async def chat_error(
         request: Request, exc: ChatServiceError
+    ) -> JSONResponse:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+
+    @app.exception_handler(TaskServiceError)
+    async def task_error(
+        request: Request, exc: TaskServiceError
     ) -> JSONResponse:
         return respond(
             request,

@@ -20,6 +20,7 @@ RUN uv sync --frozen --no-dev --no-install-project \
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
+COPY templates ./templates
 
 EXPOSE 8000
 

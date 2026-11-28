@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import ChatWorkbench from "./ChatWorkbench";
+import TasksPage from "./TasksPage";
 
 type View = "workbench" | "tasks" | "results" | "admin";
 
@@ -13,8 +14,9 @@ const NAVIGATION: Array<{ id: View; label: string }> = [
 
 function viewFromHash(): View {
   const candidate = window.location.hash.replace(/^#\/?/, "");
-  return NAVIGATION.some((item) => item.id === candidate)
-    ? (candidate as View)
+  const root = candidate.split(/[/?]/)[0];
+  return NAVIGATION.some((item) => item.id === root)
+    ? (root as View)
     : "workbench";
 }
 
@@ -47,31 +49,6 @@ function Workbench() {
   return <ChatWorkbench />;
 }
 
-function TasksPage() {
-  return (
-    <div className="page-shell">
-      <header className="page-heading">
-        <div>
-          <span className="eyebrow">WORK</span>
-          <h1>任务</h1>
-          <p>查看执行进度、交付结果与审阅结论。</p>
-        </div>
-        <button className="button button--primary" type="button" disabled>
-          ＋ 发起工作
-        </button>
-      </header>
-      <section className="page-card">
-        <EmptyState
-          title="暂无任务"
-          description="任务创建、执行进度和人工审阅将在后续课程接入。当前没有后台任务数据。"
-        >
-          <Later />
-        </EmptyState>
-      </section>
-    </div>
-  );
-}
-
 function ResultsPage() {
   return (
     <div className="page-shell">
@@ -85,7 +62,7 @@ function ResultsPage() {
       <section className="page-card">
         <EmptyState
           title="暂无工作成果"
-          description="输入资料、交付物和成果预览将在文件与任务能力接入后显示。这里不会使用 Demo 数据填充。"
+          description="交付物随任务保存在任务详情中，可预览文件、查看审阅结论并下载。跨任务成果目录属于后续实现，这里不会使用 Demo 数据填充。"
         >
           <Later />
         </EmptyState>

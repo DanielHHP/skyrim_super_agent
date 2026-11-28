@@ -207,3 +207,207 @@ export async function stopChatRun(
     { method: "POST", body: "{}" },
   );
 }
+
+export type TaskStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+export type ReviewStatus =
+  | "pending"
+  | "accepted"
+  | "changes_requested";
+
+export type TaskSummary = {
+  task_id: string;
+  title: string;
+  status: TaskStatus;
+  stop_requested: boolean;
+  review_status: ReviewStatus;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TaskError = {
+  category: string | null;
+  code: string | null;
+  message: string | null;
+};
+
+export type TaskUsage = {
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  reasoning_tokens: number | null;
+  source: string | null;
+  cost: number | null;
+  currency: string | null;
+  cost_source: string | null;
+};
+
+export type TaskRun = {
+  run_id: string;
+  status: string;
+  cli: string;
+  model: string | null;
+  environment: string;
+  started_at: string | null;
+  finished_at: string | null;
+  result: string | null;
+  truncated: boolean;
+  error: TaskError | null;
+  usage: TaskUsage;
+  warnings: Array<{
+    sequence: number;
+    content: string;
+    created_at: string;
+  }>;
+};
+
+export type TaskDetail = TaskSummary & {
+  goal: string;
+  acceptance_criteria: string;
+  source_session_id: string | null;
+  input_template_id: string | null;
+  parent_task_id: string | null;
+  reviewer: string | null;
+  reviewed_at: string | null;
+  review_comment: string | null;
+  run: TaskRun | null;
+};
+
+export type TaskEvent = {
+  sequence: number;
+  type: "started" | "output" | "warning" | "error" | "finished";
+  content: string;
+  created_at: string;
+  truncated: boolean;
+};
+
+export type TaskArtifact = {
+  artifact_id: string;
+  run_id: string;
+  name: string;
+  type: string;
+  media_type: string;
+  size: number;
+  created_at: string;
+  download_url: string;
+};
+
+export type InputTemplate = {
+  id: string;
+  name: string;
+  description: string;
+};
+
+export async function listTasks(): Promise<TaskSummary[]> {
+  const data = await jsonRequest<{ tasks: TaskSummary[] }>(
+    "/api/v1/tasks",
+  );
+  return data.tasks;
+}
+
+export async function createTask(input: {
+  title?: string;
+  goal: string;
+  acceptance_criteria?: string;
+  source_session_id?: string | null;
+  input_template_id?: string | null;
+  parent_task_id?: string | null;
+}): Promise<{ task_id: string; status: string; created_at: string }> {
+  return jsonRequest("/api/v1/tasks", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getTask(taskId: string): Promise<TaskDetail> {
+  return jsonRequest(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}`,
+  );
+}
+
+export async function getTaskEvents(
+  taskId: string,
+  cursor?: string | null,
+): Promise<{ events: TaskEvent[]; next_cursor: string | null }> {
+  const query = new URLSearchParams({ limit: "100" });
+  if (cursor) {
+    query.set("cursor", cursor);
+  }
+  return jsonRequest(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/events?${query}`,
+  );
+}
+
+export async function cancelTask(
+  taskId: string,
+): Promise<{
+  task_id: string;
+  accepted: boolean;
+  status: string;
+  stop_requested: boolean;
+}> {
+  return jsonRequest(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function reviewTask(
+  taskId: string,
+  input: {
+    status: "accepted" | "changes_requested";
+    comment?: string;
+  },
+): Promise<{
+  task_id: string;
+  review_status: ReviewStatus;
+  reviewer: string | null;
+  reviewed_at: string | null;
+  review_comment: string | null;
+}> {
+  return jsonRequest(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/review`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function listInputTemplates(): Promise<InputTemplate[]> {
+  const data = await jsonRequest<{ templates: InputTemplate[] }>(
+    "/api/v1/input-templates",
+  );
+  return data.templates;
+}
+
+export async function listTaskArtifacts(
+  taskId: string,
+): Promise<TaskArtifact[]> {
+  const data = await jsonRequest<{ artifacts: TaskArtifact[] }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts`,
+  );
+  return data.artifacts;
+}
+
+export async function fetchArtifactText(
+  artifact: TaskArtifact,
+  signal?: AbortSignal,
+): Promise<string> {
+  const response = await fetch(artifact.download_url, { signal });
+  if (!response.ok) {
+    throw new ApiError(
+      `交付物读取失败（HTTP ${response.status}）`,
+      "ARTIFACT_UNAVAILABLE",
+      response.status,
+    );
+  }
+  return response.text();
+}

@@ -25,9 +25,17 @@ Loop 和上下文处理由原生 CLI 负责。
                                       +-> SSE 有界展示队列 <-+
 ```
 
-这里的后台是当前 FastAPI 单进程内任务，不是持久任务队列。服务重启只将遗留
-运行安全标记为中断，不重新执行 CLI。账号、任务、工作成果、后台调度和跨重启
-恢复仍不属于当前实现，不创建占位成功接口，也不展示伪造数据。
+第 08 节增加 Task 调度与 Watchdog：
+
+```text
+Task 事务 -> queued -> Scheduler 领取 -> 唯一 Task Run
+                                      -> Worker -> Runtime 事件 -> MySQL
+                                      -> Watchdog（提醒 / 超时）
+```
+
+这里的后台仍是当前 FastAPI 单进程内任务，不是持久任务队列。服务重启只将遗留
+运行安全标记为中断，不重新执行 CLI。账号、多机 Worker、自动重试和旧 CLI
+资源跨重启恢复仍不属于当前实现，不创建占位成功接口，也不展示伪造数据。
 
 ## 目录与模块
 
@@ -53,12 +61,19 @@ Loop 和上下文处理由原生 CLI 负责。
 - `backend/app/chat/stream.py`：单订阅者、有界 SSE 展示队列与事件编码。
 - `backend/app/api/chat.py`：会话、历史、发送和停止接口。
 - `backend/app/db/models.py`：Session、Message、Chat Run、CLI 关联与 Usage。
+- `backend/app/tasks/service.py`：Task 事务、Scheduler、Worker、Watchdog、
+  最终保存重试和重启恢复。
+- `backend/app/tasks/artifacts.py`：受控模板复制、结果目录扫描、路径复核。
+- `backend/app/tasks/templates.py`：服务端输入模板注册表。
+- `backend/app/api/tasks.py`：创建、列表、详情、事件、取消、文件与审阅接口。
+- `backend/templates/`：研发和内容两套无敏感数据输入样例。
 
 SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready` 是同步路由，FastAPI 在线程池中执行阻塞查询。引擎统一设置 3 秒连接、读取和写入超时。
 
 ### 前端
 
 - `frontend/src/App.tsx`：工作台、任务、工作成果、管理四个页面及壳层导航。
+- `frontend/src/TasksPage.tsx`：真实任务列表、创建、详情、轮询、文件与审阅。
 - `frontend/src/ServiceStatus.tsx`：首屏检查一次就绪状态，支持失败后手动重试。
 - `frontend/src/api.ts`：使用相对 `/api` 路径的 Chat 与健康请求。
 - `frontend/src/ChatWorkbench.tsx`：真实会话、消息、发送和停止工作台。
@@ -199,7 +214,7 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 - 工作台：真实会话列表、新建聊天、消息区、发送/停止、服务状态和运行边界。
 - 历史消息只来自 MySQL；Mock 输出和用量明确标记为测试数据。
 - 流式输出按纯文本安全渲染，不执行 HTML、脚本或不可信 Markdown HTML。
-- 任务：空状态，创建与调度标注后续实现。
+- 任务：真实创建、稳定队列、轮询详情、停止、事件、交付物、用量和人工审阅。
 - 工作成果：空状态，不使用 Demo 文件填充。
 - 管理：用户、Agent、模型、用量职责卡片，明确尚未登录且不读取企业数据。
 
@@ -208,11 +223,42 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 后续功能应继续沿现有模块边界增加：
 
 - Chat HTTP 路由只能调用 Chat 领域服务，不得直接创建 Local/Docker 进程。
-- Task 在第 08 节持久化运行摘要和任务状态，通过 Watchdog 标记重启前未结束的
-  运行；不尝试恢复旧 CLI 进程。
+- Task 已持久化运行摘要和任务状态，通过 Watchdog 标记重启前未结束的运行；
+  不尝试恢复旧 CLI 进程。
 - 多实例和远程 Worker 需要把内存句柄替换为持久化任务与受控 Worker 协议，
   当前单进程语义不能直接外推为集群语义。
-- 新业务数据表在对应领域设计；当前已有 `system_metadata` 和 Chat 五张业务表，
-  Task 表及调度状态留给第 08 节。
+- 当前已有 `system_metadata`、Chat 五张业务表和 Task 五张业务表；新业务数据
+  继续在对应领域设计。
 - LiteLLM 类模型网关仅作为后续候选架构，需先以独立 PoC 验证 Codex 协议兼容、
   密钥边界、流式/取消、费用和故障切换；当前不引入该依赖。
+
+## Task 调度与 Watchdog（第 08 节）
+
+Task 身份、Agent、Adapter、环境、模型、工具授权、模板根目录和工作区都由
+服务端配置生成。创建事务只保存 `queued` Task；Scheduler 在主线程外通过短事务
+条件领取，成功后才创建唯一 Task Run。Task Run 的 `task_id` 唯一约束保证每项
+任务最多执行一次。
+
+内存 Scheduler 串行保护本实例运行名额，最大并发默认 2。Worker 创建独立
+`tasks/<task-id>/<run-id>` 工作区，在受控根目录中复制模板普通文件，拒绝
+符号链接和特殊文件，然后构造 Runtime 请求。Worker 是唯一 Runtime 事件读者；
+页面和 Watchdog 都只查看已保存状态或 Worker 内存快照。
+
+Task Event 的平台序号保存在 Task Run 行上，Worker 输出、模板提示和 Watchdog
+提醒均在 Task Run 行锁内分配下一个序号，因此跨协程写入仍连续且唯一。
+`finished` 与最终 Task/Run 状态、结果、用量和 Artifact 在同一个短事务中保存；
+保存失败只重试有限次数，并持续占用调度名额。
+
+Watchdog 每 30 秒检查 Worker 内存运行信息。活动时间只由新的 Runtime 事件
+更新。无输出超过阈值时保存一次 warning，不修改活动时间；总时限到达时仅登记
+一次停止原因。用户取消与 Watchdog 使用同一运行锁登记最先有效原因，句柄发布
+后若已登记停止则立即取消。
+
+服务启动先将遗留 `running/stopping` Task 和 Run 保守标记为
+`interrupted/service_interrupted`，保留结果、用量和文件记录，不重新提交 CLI。
+清理未确认、最终状态无法保存或句柄丢失都不会被展示为安全取消或成功。
+
+交付文件只从工作区 `results/` 登记普通文件，数据库保存受控相对路径。下载时
+重新验证任务归属、相对路径、普通文件类型、大小和可读性；HTML 使用附件
+Content-Disposition，页面不执行不可信内容。审阅状态独立于执行状态，只允许在
+运行结束且清理确认后修改。

@@ -69,6 +69,30 @@ class Settings(BaseSettings):
     chat_event_queue_max_bytes: int = 256 * 1024
     chat_save_max_retries: int = 3
 
+    task_identity: str = "local-dev-user"
+    task_agent_id: str = "superagent.default"
+    task_model_id: str | None = None
+    task_allowed_tools: str = "Read,Write,Edit,Bash"
+    task_max_concurrency: int = 2
+    task_scheduler_scan_seconds: float = 5
+    task_watchdog_scan_seconds: float = 30
+    task_no_output_seconds: float = 120
+    task_handle_timeout_seconds: float = 30
+    task_max_title_chars: int = 200
+    task_max_goal_bytes: int = 32 * 1024
+    task_max_acceptance_bytes: int = 32 * 1024
+    task_max_review_comment_bytes: int = 8 * 1024
+    task_event_max_bytes: int = 1024 * 1024
+    task_result_max_bytes: int = 1024 * 1024
+    task_file_max_bytes: int = 5 * 1024 * 1024
+    task_artifacts_limit: int = 20
+    task_template_max_total_bytes: int = 10 * 1024 * 1024
+    task_template_root: str = str(BACKEND_ROOT / "templates")
+    task_artifact_subdir: str = "results"
+    task_final_save_max_retries: int = 3
+    task_final_save_retry_seconds: float = 1
+    task_shutdown_timeout_seconds: float = 10
+
     def database_url(self) -> URL:
         return URL.create(
             "mysql+pymysql",

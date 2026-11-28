@@ -77,6 +77,11 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             "chat_runs",
             "chat_cli_sessions",
             "chat_usage",
+            "tasks",
+            "task_runs",
+            "task_events",
+            "task_usage",
+            "task_artifacts",
         }.issubset(chat_tables)
         message_columns = {
             row[0]: row[1]
@@ -99,6 +104,7 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             for row in connection.execute(text("SHOW TABLES"))
         }
         assert "chat_sessions" not in tables_after_downgrade
+        assert "tasks" not in tables_after_downgrade
         assert "system_metadata" in tables_after_downgrade
 
     upgraded_again = run_alembic("upgrade", "head")

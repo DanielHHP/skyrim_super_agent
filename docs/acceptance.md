@@ -2,6 +2,74 @@
 
 验收日期：2026-11-28
 
+## 第 08 节：任务调度、Watchdog 与人工审阅
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `.venv/bin/python -m compileall -q app tests migrations` | 通过 |
+| Alembic 升级 | `.venv/bin/alembic upgrade head` | 主库到 `0003 (head)` |
+| Alembic 一致性 | `.venv/bin/alembic check` | `No new upgrade operations detected.` |
+| 空测试库迁移 | `pytest -q tests/test_migration.py` | 通过；降级/重新升级可用 |
+| 后端测试 | `.venv/bin/python -m pytest -q` | 63 passed，1 个 Docker 集成项按标记跳过 |
+| Docker Runtime 契约 | `RUN_DOCKER_TESTS=1 pytest -q tests/test_runtime_docker.py` | 1 passed |
+| 前端测试 | `npm test` | 9 passed |
+| 前端生产构建 | `npm run build` | TypeScript 与 Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+
+Task 自动化覆盖：
+
+- 创建先保存 `queued`；调度器领取后只有一个 Task Run；
+- 最大并发 1 时 A 运行、B/C 排队，取消 C 不创建 Run 且不提交 Runtime；
+- A 确认完成并保存后 B 才领取；
+- 运行中停止等待 Runtime 清理，保留已有事件并写 `cancelled`；
+- 事件序号跨 Worker 与 Watchdog 连续，游标不跨任务；
+- Watchdog 无输出只提醒一次，随后在总时限登记 `timeout`；
+- 最终保存失败保持调度名额并阻止 B 领取，恢复后 A 保守写
+  `interrupted/final_state_save_failed`，随后 B 继续；
+- 清理未确认写 `interrupted/cleanup_unconfirmed`，保留资源 ID 并阻止后续领取；
+- 重启把已领取 Run 标为 `interrupted/service_interrupted`，不创建第二个 Run；
+- Mock 研发交付登记 3 个真实文件；文件内容与下载使用同一 `request_id`；
+- 模板复制拒绝符号链接并排除 `.env`；结果扫描跳过符号链接，下载路径复核拒绝
+  符号链接和 `..` 越界；
+- Mock 用量标为 `mock_test_data`，未知费用保持 `null`；
+- 审阅只改 review 字段，执行仍为 `succeeded`；重复同结论不更新时间；改结论
+  更新审阅人/时间/说明；返工创建带 `parent_task_id` 的新 Task。
+
+前端自动化覆盖任务空状态、创建表单、详情、持久化事件、交付物和审阅更新。
+页面请求全部使用相对 `/api` 路径。
+
+### Compose 与浏览器烟测
+
+重建 `backend/frontend` 镜像、在容器内执行 `alembic upgrade head` 并重启服务后，
+通过 Nginx `http://127.0.0.1:8080` 完成以下真实链路：
+
+| 检查 | 结果 |
+| --- | --- |
+| Task 创建 | `succeeded` 验收任务的 `task_id=d41f8b6a-71cf-45a6-a04e-af0839daabd4` |
+| 执行结果 | `succeeded`；Mock 来源明确标记测试数据 |
+| 持久化事件 | 5 条，序号 `1..5`，最后一条为 `finished` |
+| 交付文件 | `member-learning-path.md`，254 bytes，包含 `SRC-001` |
+| 人工审阅 | `accepted`，执行状态保持 `succeeded` |
+| 请求标识 | JSON、`X-Request-ID` 和访问链路一致；下载响应也有服务端标识 |
+| 桌面视口 | 1440×1000 任务详情正常，执行/要求/文件/用量标签与侧栏审阅可见 |
+| 移动视口 | CDP `390×844`：`document.scrollWidth=390`、`clientWidth=390`，无横向溢出 |
+
+该验收任务标题带“（Mock 测试数据）”，按正常产品数据保留在主库，便于在任务页
+复核。浏览器截图位于被 Git 忽略的 `run/screenshots/`。
+
+### 当前验证边界
+
+- 本轮没有用真实 Codex 执行 Task；真实 CLI 的工具授权、费用、文件写入和长时
+  运行仍需在隔离测试环境单独验收。
+- 宿主机 Docker Runtime 契约通过；本轮未在 Compose 后端内执行 Docker Runtime
+  Task，Compose 后端仍默认没有 Docker Engine 访问。
+- 重启恢复验证的是数据库保守中断标记，不证明旧 Local/Docker 资源已经清理。
+- 单进程并发上限已验证；多实例、多机 Worker、自动重试和跨机器恢复不在本课。
+- Compose 工作区未挂载持久卷；重建 backend 容器后任务记录仍在，但旧文件实体
+  会丢失，下载接口会安全返回不可用。
+
 ## 第 07 节：Chat、会话与流式回复
 
 ### 交付范围

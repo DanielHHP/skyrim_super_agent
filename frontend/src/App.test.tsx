@@ -38,6 +38,12 @@ function defaultFetch(input: RequestInfo | URL): Promise<Response> {
   if (path.endsWith("/chat/sessions")) {
     return Promise.resolve(jsonResponse({ sessions: [] }));
   }
+  if (path.endsWith("/tasks")) {
+    return Promise.resolve(jsonResponse({ tasks: [] }));
+  }
+  if (path.endsWith("/input-templates")) {
+    return Promise.resolve(jsonResponse({ templates: [] }));
+  }
   throw new Error(`unexpected request: ${path}`);
 }
 
@@ -53,8 +59,7 @@ describe("application shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "任务" }));
     expect(screen.getByRole("heading", { name: "任务" })).toBeVisible();
-    expect(screen.getByText("暂无任务")).toBeVisible();
-    expect(screen.getByText("后续实现")).toBeVisible();
+    expect(await screen.findByText("暂无任务")).toBeVisible();
 
     fireEvent.click(
       screen.getByRole("button", { name: "工作成果" }),
@@ -93,6 +98,12 @@ describe("application shell", () => {
       }
       if (path.endsWith("/chat/sessions")) {
         return Promise.resolve(jsonResponse({ sessions: [] }));
+      }
+      if (path.endsWith("/tasks")) {
+        return Promise.resolve(jsonResponse({ tasks: [] }));
+      }
+      if (path.endsWith("/input-templates")) {
+        return Promise.resolve(jsonResponse({ templates: [] }));
       }
       throw new Error(`unexpected request: ${path}`);
     });
@@ -316,5 +327,194 @@ describe("application shell", () => {
           ) && init?.method === "POST",
       ),
     ).toBe(true);
+  });
+
+  it("creates a task and renders persisted run, artifact and review data", async () => {
+    let reviewed = false;
+    const taskId = "task-1";
+    const fetchMock = vi.fn(
+      (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path.includes("/health/ready")) {
+          return Promise.resolve(readyResponse(true));
+        }
+        if (path.endsWith("/chat/sessions")) {
+          return Promise.resolve(jsonResponse({ sessions: [] }));
+        }
+        if (path.endsWith("/input-templates")) {
+          return Promise.resolve(
+            jsonResponse({
+              templates: [
+                {
+                  id: "member-feature-code",
+                  name: "会员功能代码",
+                  description: "测试模板",
+                },
+              ],
+            }),
+          );
+        }
+        if (path.endsWith("/tasks") && init?.method === "POST") {
+          return Promise.resolve(
+            jsonResponse({
+              task_id: taskId,
+              status: "queued",
+              created_at: "2026-11-28T10:00:00Z",
+            }),
+          );
+        }
+        if (path.endsWith("/tasks")) {
+          return Promise.resolve(jsonResponse({ tasks: [] }));
+        }
+        if (
+          path.endsWith(`/tasks/${taskId}`) &&
+          init?.method !== "POST"
+        ) {
+          return Promise.resolve(
+            jsonResponse({
+              task_id: taskId,
+              title: "会员功能开发",
+              goal: "完成会员功能开发",
+              acceptance_criteria: "提供测试记录",
+              source_session_id: null,
+              status: "succeeded",
+              stop_requested: false,
+              created_at: "2026-11-28T10:00:00Z",
+              updated_at: "2026-11-28T10:00:02Z",
+              input_template_id: "member-feature-code",
+              parent_task_id: null,
+              review_status: reviewed ? "accepted" : "pending",
+              reviewer: reviewed ? "local-dev-user" : null,
+              reviewed_at: reviewed ? "2026-11-28T10:01:00Z" : null,
+              review_comment: reviewed ? "通过" : null,
+              run: {
+                run_id: "run-1",
+                status: "succeeded",
+                cli: "mock",
+                model: null,
+                environment: "local",
+                started_at: "2026-11-28T10:00:00Z",
+                finished_at: "2026-11-28T10:00:02Z",
+                result: "Mock 运行成功（测试数据）",
+                truncated: false,
+                error: null,
+                usage: {
+                  input_tokens: 12,
+                  output_tokens: 34,
+                  cache_read_tokens: 0,
+                  cache_write_tokens: 0,
+                  reasoning_tokens: null,
+                  source: "mock_test_data",
+                  cost: null,
+                  currency: null,
+                  cost_source: null,
+                },
+                warnings: [],
+              },
+            }),
+          );
+        }
+        if (path.includes(`/tasks/${taskId}/events`)) {
+          return Promise.resolve(
+            jsonResponse({
+              events: [
+                {
+                  sequence: 1,
+                  type: "started",
+                  content: "",
+                  created_at: "2026-11-28T10:00:00Z",
+                  truncated: false,
+                },
+                {
+                  sequence: 2,
+                  type: "output",
+                  content: "Mock 输出",
+                  created_at: "2026-11-28T10:00:01Z",
+                  truncated: false,
+                },
+                {
+                  sequence: 3,
+                  type: "finished",
+                  content: "succeeded",
+                  created_at: "2026-11-28T10:00:02Z",
+                  truncated: false,
+                },
+              ],
+              next_cursor: null,
+            }),
+          );
+        }
+        if (path.includes(`/tasks/${taskId}/artifacts`)) {
+          return Promise.resolve(
+            jsonResponse({
+              artifacts: [
+                {
+                  artifact_id: "artifact-1",
+                  run_id: "run-1",
+                  name: "CHANGES.md",
+                  type: "markdown",
+                  media_type: "text/markdown",
+                  size: 128,
+                  created_at: "2026-11-28T10:00:02Z",
+                  download_url: `/api/v1/tasks/${taskId}/artifacts/artifact-1/content`,
+                },
+              ],
+            }),
+          );
+        }
+        if (
+          path.endsWith(`/tasks/${taskId}/review`) &&
+          init?.method === "POST"
+        ) {
+          reviewed = true;
+          return Promise.resolve(
+            jsonResponse({
+              task_id: taskId,
+              review_status: "accepted",
+              reviewer: "local-dev-user",
+              reviewed_at: "2026-11-28T10:01:00Z",
+              review_comment: "通过",
+            }),
+          );
+        }
+        throw new Error(`unexpected request: ${path}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "#/tasks");
+
+    render(<App />);
+    await screen.findByText("暂无任务");
+    fireEvent.click(
+      screen.getByRole("button", { name: "＋ 发起工作" }),
+    );
+    fireEvent.change(
+      await screen.findByPlaceholderText(
+        "说明要完成的工作、范围和期望结果",
+      ),
+      { target: { value: "完成会员功能开发" } },
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText(
+        "说明人工审阅时需要核对的内容",
+      ),
+      { target: { value: "提供测试记录" } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "确认创建并排队" }),
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "会员功能开发" }),
+    ).toBeVisible();
+    expect(
+      await screen.findByText("执行完成，待查看结果；这不表示业务验收已通过。"),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "交付物" }));
+    expect(await screen.findByText("CHANGES.md")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "通过审阅" }));
+    await waitFor(() => {
+      expect(screen.getByText(/已通过 · local-dev-user/)).toBeVisible();
+    });
   });
 });

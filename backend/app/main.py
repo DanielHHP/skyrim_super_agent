@@ -10,6 +10,7 @@ from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
 from app.db.session import get_session_factory
 from app.runtime.manager import RuntimeManager
+from app.tasks.service import TaskService
 
 
 @asynccontextmanager
@@ -21,11 +22,19 @@ async def lifespan(app: FastAPI):
         runtime=runtime,
         session_factory=get_session_factory(),
     )
+    task_service = TaskService(
+        settings=settings,
+        runtime=runtime,
+        session_factory=get_session_factory(),
+    )
     app.state.runtime_manager = runtime
     app.state.chat_service = chat_service
+    app.state.task_service = task_service
+    await task_service.start()
     try:
         yield
     finally:
+        await task_service.shutdown()
         await chat_service.shutdown()
 
 

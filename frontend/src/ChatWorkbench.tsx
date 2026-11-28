@@ -695,6 +695,22 @@ export default function ChatWorkbench() {
             <span className="composer-mode">
               执行方式由服务端配置 · Mock 标记测试数据
             </span>
+            <button
+              className="button button--small"
+              type="button"
+              disabled={!selectedId || !draft.trim()}
+              onClick={() => {
+                const params = new URLSearchParams({
+                  goal: draft.trim(),
+                });
+                if (selectedId) {
+                  params.set("source_session_id", selectedId);
+                }
+                window.location.hash = `#/tasks/new?${params.toString()}`;
+              }}
+            >
+              转为任务
+            </button>
             <span className="composer-shortcut">⌘ / Ctrl + Enter</span>
             {canStop ? (
               <button

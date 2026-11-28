@@ -37,11 +37,13 @@ MOCK_SCENARIOS = {
 # arbitrary executable or add an argv/environment variable.
 TRUSTED_RUNTIME_OPTIONS = {
     "scenario",
+    "task_mode",
     "output_count",
     "output_size",
     "delay_ms",
     "exit_code",
 }
+MOCK_TASK_MODES = {"generic", "coding", "content"}
 
 
 class OutputParser(ABC):
@@ -394,6 +396,12 @@ class MockAgentAdapter(AgentAdapter):
                 "INVALID_MOCK_SCENARIO",
                 f"unsupported mock scenario: {scenario}",
             )
+        task_mode = request.runtime_options.get("task_mode")
+        if task_mode is not None and task_mode not in MOCK_TASK_MODES:
+            raise RuntimeSubmissionError(
+                "INVALID_MOCK_TASK_MODE",
+                f"unsupported mock task mode: {task_mode}",
+            )
 
     def build_launch(
         self,
@@ -410,6 +418,10 @@ class MockAgentAdapter(AgentAdapter):
             else "/app/app/runtime/mock_cli.py"
         )
         args = [mock_program, "--scenario", scenario]
+        if "task_mode" in request.runtime_options:
+            args.extend(
+                ["--task-mode", request.runtime_options["task_mode"]]
+            )
         if request.session_ref:
             args.extend(["--resume-session", request.session_ref])
         else:

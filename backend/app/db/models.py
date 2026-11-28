@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -246,6 +247,286 @@ class ChatUsageRecord(Base):
     price_version: Mapped[str | None] = mapped_column(
         String(128), nullable=True
     )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class TaskRecord(Base):
+    __tablename__ = "tasks"
+    __table_args__ = (
+        Index("ix_tasks_owner_created", "owner_identity", "created_at", "id"),
+        Index("ix_tasks_status_created", "status", "created_at", "id"),
+        Index("ix_tasks_source_session", "source_session_id"),
+        Index("ix_tasks_parent", "parent_task_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    goal: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    acceptance_criteria: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    source_session_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    input_template_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    parent_task_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="queued"
+    )
+    stop_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    review_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending"
+    )
+    reviewer: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    review_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    config_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False
+    )
+    resource_cleanup_confirmed: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
+    block_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class TaskRunRecord(Base):
+    __tablename__ = "task_runs"
+    __table_args__ = (
+        UniqueConstraint("task_id", name="uq_task_runs_task_id"),
+        UniqueConstraint(
+            "runtime_run_id", name="uq_task_runs_runtime_run_id"
+        ),
+        Index("ix_task_runs_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    runtime_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    cli_session_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    cli: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    environment: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    workspace_ref: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="starting"
+    )
+    config_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False
+    )
+    result: Mapped[str | None] = mapped_column(
+        ChatContent, nullable=True
+    )
+    result_truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    events_truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    event_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    next_event_sequence: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    error_category: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    error_code: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    stop_reason: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    no_output_warned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    timeout_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    last_event_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cleanup_confirmed: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
+    resource_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class TaskEventRecord(Base):
+    __tablename__ = "task_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "task_run_id",
+            "sequence",
+            name="uq_task_events_run_sequence",
+        ),
+        Index(
+            "ix_task_events_run_sequence",
+            "task_run_id",
+            "sequence",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    task_run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("task_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class TaskUsageRecord(Base):
+    __tablename__ = "task_usage"
+    __table_args__ = (
+        UniqueConstraint(
+            "task_run_id", name="uq_task_usage_task_run_id"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True
+    )
+    task_run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("task_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    cli: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    output_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    cache_read_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    reasoning_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    source: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    cost_source: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    estimated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    price_source: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    price_version: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class TaskArtifactRecord(Base):
+    __tablename__ = "task_artifacts"
+    __table_args__ = (
+        UniqueConstraint(
+            "task_run_id",
+            "relative_path",
+            name="uq_task_artifacts_run_path",
+        ),
+        Index("ix_task_artifacts_run", "task_run_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("task_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    artifact_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    relative_path: Mapped[str] = mapped_column(
+        String(512), nullable=False
+    )
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         ChatDateTime, server_default=func.now(), nullable=False
     )
