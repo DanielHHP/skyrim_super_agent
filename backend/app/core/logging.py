@@ -9,6 +9,12 @@ EXTRA_FIELDS = (
     "status_code",
     "duration_ms",
     "request_id",
+    "runtime_run_id",
+    "runtime_adapter",
+    "runtime_environment",
+    "runtime_status",
+    "runtime_unknown_event_types",
+    "runtime_resource_id",
     "error_type",
 )
 

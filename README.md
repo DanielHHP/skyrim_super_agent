@@ -1,12 +1,16 @@
 # SuperAgent Python
 
-SuperAgent 的企业 AI 协作工作台，当前实现课程第 05 节的初始化链路：
+SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路和第
+06 节插件化 CLI Runtime：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
+控制面（后续接入） -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 ```
 
-现阶段只提供页面外壳、真实存活/就绪状态、统一配置和数据库迁移。Chat、任务、工作成果、Agent、账号与管理数据将在后续课程接入；页面中这些入口均明确标注尚未实现。
+页面仍只提供第 05 节的真实存活/就绪状态。第 06 节新增的 Runtime 是进程内
+Python API 和命令行演示，不新增 HTTP、Chat、SSE、任务持久化或浏览器提交
+宿主机路径。Mock 输出是测试数据，不是真实模型结果。
 
 ## 技术栈
 
@@ -87,7 +91,9 @@ npm test
 npm run build
 ```
 
-测试覆盖存活、就绪成功/数据库不可用、应用在数据库不可用时可启动、统一错误结构、请求标识一致性和日志字段、空库迁移与唯一约束，以及页面导航、未实现提示、相对 `/api` 请求和失败后手动重试。
+测试覆盖存活、就绪成功/数据库不可用、统一错误结构与请求标识、空库迁移、
+页面行为，以及 Runtime 的协议分片、成功/失败、取消/超时、有界输出、会话、
+工作区校验和 Local/Docker 清理契约。
 
 ## Docker Compose
 
@@ -126,6 +132,84 @@ docker compose down
 ```bash
 docker compose down -v
 ```
+
+## CLI Runtime（第 06 节）
+
+运行层入口是 `app.runtime.RuntimeManager`，支持提交、单一消费者事件流、
+幂等取消、重复等待结果和显式释放句柄。默认使用 `mock` 适配器与 `local`
+插件，事件缓冲上限 1 MiB，单条展示输出上限 64 KiB，终态句柄保留 10 分钟。
+运行状态只在内存中；服务重启不会恢复，当前也没有 Chat/Task HTTP 接口。
+
+### 自检与 Mock 演示
+
+```bash
+cd backend
+uv sync --frozen
+uv run python -m app.runtime.demo self-check
+uv run python -m app.runtime.demo --scenario success
+```
+
+演示会在第一个允许工作区根目录下创建独立测试目录，立即打印运行句柄，再依次
+输出规范化事件、最终结果、Mock 原始记录与归一化 `output` 事件的对应字段。
+`started` 只在 CLI 进程真实启动后出现，`finished` 恰好出现一次。
+
+Local 插件在本机启动进程组，只使用白名单环境变量。它继承后端所在用户的
+权限，**不提供安全隔离**。当后端运行在 Compose 容器中时，Local 指的是该
+容器；Docker 插件也不会因 Docker Engine 不可用而回退到 Local。
+
+### Docker Mock 契约检查
+
+先构建项目固定的 Mock 运行镜像，再让宿主机上的后端连接 Docker Engine：
+
+```bash
+docker build \
+  -f backend/Dockerfile.runtime-mock \
+  -t superagent-runtime-mock:06 \
+  backend
+
+cd backend
+uv run python -m app.runtime.demo --environment docker
+RUN_DOCKER_TESTS=1 uv run pytest -q tests/test_runtime_docker.py
+```
+
+Docker 插件每次创建临时容器，使用 `--network none`、非 root 数字用户、只读
+根文件系统、CPU/内存/PID 限制和临时工作区挂载，不传 Docker Socket、宿主网络
+或特权选项。它提供容器资源边界，但不是企业级强隔离。Docker 环境不支持会话
+恢复。
+
+### Codex CLI（可选）
+
+适配器按 `codex exec --json` 的线程、消息和 Token 字段实现，使用有来源的
+脱敏夹具测试解析；本机已确认 `codex-cli 0.164.0` 及非交互参数。2026-11-28
+在开启 `RUNTIME_CODEX_USE_USER_CONFIG=true` 后完成一次真实模型冒烟，结果
+`succeeded`，并取得线程 UUID 与 Token 用量。真实使用前仍需由部署方确认
+网络、登录/授权和费用范围：
+
+```bash
+cd backend
+uv run python -m app.runtime.demo self-check
+export RUNTIME_CODEX_USE_USER_CONFIG=true
+uv run python -m app.runtime.demo --adapter codex --timeout 120
+```
+
+如通过环境变量提供 API 凭据，必须显式把变量名加入服务端
+`RUNTIME_PASSTHROUGH_ENVIRONMENT`，例如 `CODEX_API_KEY` 或
+`OPENAI_API_KEY`。凭据不会进入 argv、普通日志或事件正文；缺失、未登录和
+协议不兼容都会失败，不会自动切换 Mock。Codex 新运行返回自己的线程 UUID，
+Local 可将该 UUID 作为 `session_ref` 恢复；没有保存过线程或 Docker 环境
+都会明确失败。
+
+Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表包含
+`Bash`/`Edit`/`Write` 等写工具时才启用 `workspace-write`，并且不启用
+`--dangerously-bypass-approvals-and-sandbox`。默认 Docker 镜像只包含 Mock；
+真实 Codex 的 Docker 验证需要单独构建包含 `codex` 的受控镜像，并设置
+`RUNTIME_CODEX_DOCKER_PROGRAM`。
+
+默认设置 `RUNTIME_CODEX_USE_USER_CONFIG=false`，此时 Codex 会收到
+`--ignore-user-config`，不读取 `~/.codex/config.toml`。如果本机 Codex 配置
+是受信任的部署配置，并且其中包含公司后端模型的 provider、端点和认证设置，
+可显式设为 `true`；Local 子进程会保留 `HOME`/`CODEX_HOME`，从而加载该配置。
+不要把这个开关等同于在 Docker 中挂载宿主机配置。
 
 ## 接口行为
 

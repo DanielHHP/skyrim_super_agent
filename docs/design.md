@@ -2,13 +2,22 @@
 
 ## 阶段目标
 
-本阶段建立后续课程共同依赖的控制面基础，验证：
+第 05 节建立后续课程共同依赖的控制面基础，验证：
 
 ```text
 浏览器 -> React（Vite 开发代理 / Nginx 生产代理） -> FastAPI -> MySQL
 ```
 
-交付边界是服务状态与页面外壳。账号、Chat、任务、工作成果、Agent Runtime、模型调用和后台调度均不属于本阶段，不创建占位成功接口，不展示伪造数据。
+第 06 节在同一工程内增加单机内存 CLI Runtime，验证：
+
+```text
+控制面调用 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
+```
+
+交付边界是一次运行的提交、事件、取消、结果和资源清理。模型调用、Agent
+Loop 和上下文处理由原生 CLI 负责。账号、Chat、任务、工作成果、模型 API
+适配器、后台调度和跨重启恢复仍不属于当前实现，不创建占位成功接口，也不
+展示伪造数据。
 
 ## 目录与模块
 
@@ -23,6 +32,13 @@
 - `backend/app/core/middleware.py`：服务端生成请求标识，附加响应头和访问日志。
 - `backend/app/db/`：SQLAlchemy 引擎、会话工厂、基础模型。
 - `backend/migrations/`：Alembic 环境与 `system_metadata` 首条迁移。
+- `backend/app/runtime/models.py`：请求、事件、结果、能力与错误契约。
+- `backend/app/runtime/manager.py`：句柄、状态竞争、超时、取消、终态和回收。
+- `backend/app/runtime/adapters.py`：Mock/Codex 启动描述与流式协议解析。
+- `backend/app/runtime/environments.py`：Local 进程组与 Docker 临时容器。
+- `backend/app/runtime/events.py`：单消费者、有界事件缓冲。
+- `backend/app/runtime/mock_cli.py`：确定性的测试 CLI。
+- `backend/app/runtime/demo.py`：无 Web 的自检与最小贯通演示。
 
 SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready` 是同步路由，FastAPI 在线程池中执行阻塞查询。引擎统一设置 3 秒连接、读取和写入超时。
 
@@ -39,12 +55,84 @@ SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready`
 ### 部署
 
 - `backend/Dockerfile`：Python 3.12 镜像，使用 `uv sync --frozen` 安装锁定依赖。
+- `backend/Dockerfile.runtime-mock`：固定的 Python 3.12 Mock CLI 运行镜像。
 - `frontend/Dockerfile`：Node 22 构建，Nginx 1.27 提供静态文件。
 - `frontend/nginx.conf`：将 `/api/` 原路径代理至 `backend:8000`。
 - `docker-compose.yml`：`mysql`、`backend`、`frontend` 三服务；MySQL 使用命名卷。
 - `docker/mysql/init/`：首次数据卷初始化时创建主库、测试库并授权给应用账号。
 
 Compose 中的应用不自动迁移。启动顺序是 MySQL 健康、单独运行 Alembic、再启动前后端。
+
+## Runtime 契约
+
+`RuntimeManager.submit(RunRequest)` 在同步校验通过后立即返回 `RunHandle`；
+进程启动失败发生在句柄创建之后，通过 `error` 和 `finished` 事件及最终结果
+报告。未知适配器/插件、能力不匹配、非法超时、工作区越界或不存在的路径在
+创建句柄前失败，不做隐式回退。
+
+每个运行只有一个 `RunHandle` 和一个事件消费者。事件类型固定为 `started`、
+`output`、`usage`、`error`、`finished`；序号从 1 连续分配，`finished`
+恰好一次。事件消费者离开不会取消进程。未读取的展示输出最多占用 1 MiB，
+达到上限后继续排空 stdout/stderr 并保留错误和终态；单条展示输出最多 64 KiB，
+单条协议记录最多 4 MiB。
+
+内部状态为 `created -> starting -> running -> stopping -> 终态`。取消和超时
+先原子登记结束原因，再尝试正常停止 5 秒和强制停止/确认最多 5 秒；自然退出
+确认后到达的取消不改变结果。清理无法确认时结果固定为
+`failed / cleanup_unconfirmed`，保留资源标识，终态句柄不会按普通保留期回收，
+可由调用方重试清理。
+
+`wait()` 可以重复调用并取得同一不可变结果。终态句柄显式释放，或清理确认后
+保留 10 分钟再回收。以上状态全部在单进程内存中，服务重启后不恢复。
+运行日志始终带独立的 `runtime_run_id`；若上层传入服务端生成的
+`request_id`，日志同时保留该入口标识，两者都不作为身份或授权凭据。
+
+### 工作区与进程
+
+请求工作区必须是绝对路径、路径存在且解析后的真实目录位于配置的允许根目录
+内，因此越界符号链接会被拒绝。Local 使用参数数组启动进程，不经过 shell；
+每个运行创建独立进程组，只停止该组。环境变量只来自最小值白名单、服务端配置
+和适配器生成的受信任值。
+
+Local 继承后端用户权限，不提供隔离。Compose 中的后端若未显式获得受控
+Docker Engine 访问，Docker 插件自检会失败，Local 也只指后端的容器环境，
+不会访问宿主机工具或静默改用宿主进程。
+
+Docker 通过 Docker Engine 先 `create` 临时容器，再附加启动。配置固定镜像、
+`/workspace` 挂载、非 root 数字用户、只读根文件系统、CPU/内存/PID 限制、
+capability 丢弃和 `--network none`；不挂 Docker Socket、宿主网络或特权模式。
+敏感环境值通过权限为 `0600` 的临时 env-file 传给 `docker create`，不进入
+命令参数。容器成功、失败、取消或超时后均按本次容器 ID 删除并检查。Docker
+不代表企业级强隔离，且不支持跨临时容器的会话恢复。
+
+### CLI 适配
+
+适配器注册表是显式 Python 字典，不从请求动态导入模块。适配器仅生成启动描述、
+解析该 CLI 的 stdout，不创建进程；环境插件验证路径、准备环境、启动/停止进程
+和排空两条输出管道。
+
+Mock CLI 是项目内测试替身，覆盖成功、stderr、非零退出、显式错误结果、慢输出
+和大输出。其会话、Token 用量和结果均标记 `mock_test_data` 或
+“不是真实模型结果”，不能作为模型验收证据。
+
+Codex 适配器使用 `codex exec --json`，目标协议参考 0.154 的脱敏录制字段，
+并用本机 codex-cli 0.164 的非交互参数完成兼容性核对。`thread.started`
+映射为会话/线程引用，`item.completed.agent_message` 映射为增量输出，
+`turn.completed` 映射为结果和 Token 用量，`turn.failed`/顶层 `error`
+映射为失败；未知类型跳过并只记录安全类型名。`session_ref` 必须是 UUID，
+通过 `codex exec resume` 传入，不能被工作区中的不可信文本改写成命令行参数。
+
+Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/已知字段并保留
+`reasoning_output_tokens`；原始结果没有费用时不推断费用。恢复的运行按上游
+报告的线程累计用量标记 `is_cumulative=true`，不把中间累计值重复相加。
+`RUNTIME_CODEX_USE_USER_CONFIG` 默认关闭；开启后 Local 子进程不再传
+`--ignore-user-config`，并使用 `HOME`/`CODEX_HOME` 下受信任的 Codex 配置
+（包括部署方配置的模型 provider、端点与认证方式），但 Docker 不会自动
+获得宿主机配置。
+2026-11-28 的真实冒烟先在未加载用户配置时超时；开启
+`RUNTIME_CODEX_USE_USER_CONFIG=true` 后，Codex 使用本机 provider 配置完成
+真实调用，取得最终回答、线程 UUID 和 Token 用量。真实模型链路已验证；
+费用上限、更多模型和 Docker 内真实 Codex 仍需部署方按环境确认。
 
 ## 请求与响应
 
@@ -78,7 +166,12 @@ Compose 中的应用不自动迁移。启动顺序是 MySQL 健康、单独运�
 
 后续功能应继续沿现有模块边界增加：
 
-- Agent Runtime 以独立执行适配层接入后端，不把 CLI 执行塞入 HTTP 路由。
-- Chat 与 Task 各自新增 API、业务模块和迁移。
-- 后台执行状态、运行事件和取消能力由任务执行模块管理。
+- Chat 在第 07 节消费 `RuntimeManager` 的事件，并定义会话持久化和 SSE；
+  HTTP 路由不得直接创建 Local/Docker 进程。
+- Task 在第 08 节持久化运行摘要和任务状态，通过 Watchdog 标记重启前未结束的
+  运行；不尝试恢复旧 CLI 进程。
+- 多实例和远程 Worker 需要把内存句柄替换为持久化任务与受控 Worker 协议，
+  当前单进程语义不能直接外推为集群语义。
 - 新业务数据表在对应领域设计；当前只保留用于验证迁移链路的 `system_metadata`。
+- LiteLLM 类模型网关仅作为后续候选架构，需先以独立 PoC 验证 Codex 协议兼容、
+  密钥边界、流式/取消、费用和故障切换；当前不引入该依赖。

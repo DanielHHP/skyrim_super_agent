@@ -4,15 +4,17 @@
 
 SuperAgent 是面向企业员工的 AI 协作工作系统，不是个人聊天助手。产品把员工提出的目标、Agent 的执行过程、交付物和人工审阅组织为可追踪、可复用的企业工作资产。
 
-当前仓库处于课程第 05 节“控制面初始化”阶段，只落地以下链路：
+当前仓库完成课程第 05 节“控制面初始化”和第 06 节“插件化运行时”，落地以下链路：
 
 ```text
 浏览器 -> React/Vite 或 Nginx -> FastAPI -> MySQL
+控制面（后续接入） -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 ```
 
 已完成 FastAPI 应用入口、统一配置、结构化日志、请求标识、统一响应与错误结构、MySQL 连接、Alembic 首条迁移、存活/就绪检查，以及可切换的页面外壳和真实服务状态展示。
+第 06 节另已实现内存运行句柄、事件/取消/结果契约、Mock/Codex CLI 适配器、Local/Docker 执行环境、有界输出、自检和命令行演示。
 
-当前明确不包含：账号与授权、Agent Runtime、Chat、任务创建与调度、工作成果、模型调用、SSE、后台任务、工具连接和管理数据。相关入口必须保持禁用或标注“后续实现”，不得伪造成功结果。
+当前明确不包含：账号与授权、Chat、任务创建与调度、工作成果、模型 API 适配器、SSE、后台任务、跨重启恢复、工具连接和管理数据。相关入口必须保持禁用或标注“后续实现”，不得伪造成功结果。
 
 ## 技术栈
 
@@ -35,6 +37,7 @@ backend/
   app/api/          HTTP 路由、响应与错误处理
   app/core/         配置、日志、请求上下文
   app/db/           SQLAlchemy 引擎、会话与模型
+  app/runtime/      运行契约、适配器、Local/Docker 环境、Mock 与演示
   migrations/       Alembic 迁移
   tests/            后端自动化测试
 frontend/
@@ -56,6 +59,10 @@ materials/          用户提供的外部只读输入
 - 每个业务响应包含服务端生成且在响应头、JSON、访问日志中一致的 `request_id`。不信任客户端传入的 `X-Request-ID`。
 - 日志写 stdout 且为 JSON；不得输出数据库密码、令牌、请求正文或异常堆栈。
 - 当前页面只允许展示真实健康状态。其他数据入口显示空状态或“后续实现”，不能使用静态 Demo 数据冒充后台结果。
+- Runtime 默认只允许 Mock 与 Local；Mock 会话、用量和结果必须明确标记为测试数据，不能描述成真实模型输出。
+- Runtime 不新增 HTTP 接口；Chat/SSE 留给第 07 节，任务持久化与调度留给第 08 节。
+- Local 不提供隔离；Docker 提供容器资源边界但不能宣称企业级强隔离。未知适配器/插件、能力不匹配或依赖不可用时必须失败，不能回退。
+- 用户目标默认经 stdin 传递；不得把凭据写入 argv、普通日志或事件正文，也不得从请求动态加载模块、程序或任意环境变量。
 - 新增迁移必须可从空数据库执行，并可在已有版本上重复运行到 `head`。
 - 保留已有工作；涉及破坏性数据操作、技术栈变更或公开部署时先与用户确认。
 
@@ -79,6 +86,10 @@ uv sync --frozen
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
+# Runtime 自检与 Mock 演示
+uv run python -m app.runtime.demo self-check
+uv run python -m app.runtime.demo --scenario success
+
 # 后端测试
 cd backend
 uv run pytest -q
@@ -97,6 +108,10 @@ docker compose up -d --wait mysql
 docker compose build backend frontend
 docker compose run --rm backend alembic upgrade head
 docker compose up -d --no-build backend frontend
+
+# 可选 Docker Runtime 契约检查
+docker build -f backend/Dockerfile.runtime-mock -t superagent-runtime-mock:06 backend
+cd backend && RUN_DOCKER_TESTS=1 uv run pytest -q tests/test_runtime_docker.py
 ```
 
 完整环境准备、排错、停止与数据卷说明见 [README.md](README.md)，实现决策和验收证据见 [docs/](docs/README.md)。

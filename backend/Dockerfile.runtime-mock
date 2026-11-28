@@ -1,0 +1,8 @@
+FROM public.ecr.aws/docker/library/python:3.12.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+COPY app ./app

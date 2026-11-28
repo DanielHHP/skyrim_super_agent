@@ -2,7 +2,11 @@
 
 ## 总体状态
 
-第 05 节初始化任务已完成。当前没有阻塞开发的未决问题；产品视觉资产、镜像策略和测试库供给方式记录在 [待确认问题](open-questions.md)。
+第 05 节初始化任务和第 06 节 CLI Runtime 已完成。Mock、Local 与 Docker
+契约已验证；Codex CLI 已确认安装和命令协议，并在显式加载受信任本机配置后
+完成一次真实模型冒烟，取得 `succeeded` 结果、线程 UUID 和 Token 用量。
+生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
+[待确认问题](open-questions.md)。
 
 ## 执行清单
 
@@ -25,6 +29,15 @@
 | 完成 | Docker 构建 | Python/Node/Nginx/MySQL 固定版本镜像构建成功 |
 | 完成 | Compose 部署 | 三服务健康、Nginx 同源代理、容器迁移和数据库结构验证 |
 | 完成 | 文档 | README、AGENTS、设计、决策、执行、验收和问题清单 |
+| 完成 | Runtime 契约 | 请求、句柄、事件、结果、错误、能力与显式注册表 |
+| 完成 | 运行状态机 | 单消费者、取消/超时竞争、终态唯一、显式释放和 10 分钟回收 |
+| 完成 | 有界输出 | stdout/stderr 并发排空、64 KiB 单条展示限制、1 MiB 事件缓冲 |
+| 完成 | Mock CLI | 成功、stderr、非零退出、错误结果、慢输出、大输出和测试会话/用量 |
+| 完成 | Local 环境 | POSIX 独立进程组、工作区/符号链接校验、白名单环境和受控停止 |
+| 完成 | Docker 环境 | 临时容器、无网络、非 root、资源限制、env-file 和清理确认 |
+| 完成 | Codex 适配 | `exec --json`、线程 ID、沙箱、脱敏协议夹具、错误/未知类型/用量映射 |
+| 完成 | Runtime 自检与演示 | `python -m app.runtime.demo` 无 Web 贯通和自检输出 |
+| 完成 | Runtime 测试 | Local 契约、协议夹具和可选 Docker 集成测试 |
 
 ## 主要交付
 

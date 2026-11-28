@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a1f45e-5b40-7250-a4f1-0376d248f39c"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"cat rules.txt"}}
+{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"cat rules.txt"}}
+{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"会员提醒规则分析完成。"}}
+{"type":"future.bookkeeping_event","payload":{"ignored":true}}
+{"type":"turn.completed","usage":{"input_tokens":20588,"cached_input_tokens":20224,"cache_write_input_tokens":0,"output_tokens":69,"reasoning_output_tokens":62}}

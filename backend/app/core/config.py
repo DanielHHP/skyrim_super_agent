@@ -4,8 +4,12 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
-# backend/app/core/config.py -> repository root, independent of the launch cwd.
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+# Host layout is repo/backend/app; the backend image uses /app/app. Detect the
+# backend application root first so both layouts keep runtime paths under /app.
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = (
+    BACKEND_ROOT.parent if BACKEND_ROOT.name == "backend" else BACKEND_ROOT
+)
 
 
 class Settings(BaseSettings):
@@ -25,6 +29,36 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     service_name: str = "superagent-api"
     db_timeout_seconds: int = 3
+
+    runtime_default_adapter: str = "mock"
+    runtime_default_environment: str = "local"
+    runtime_allowed_workspace_roots: str = str(
+        PROJECT_ROOT / "run" / "runtime-workspaces"
+    )
+    runtime_default_timeout_seconds: float = 120
+    runtime_event_buffer_bytes: int = 1024 * 1024
+    runtime_display_output_bytes: int = 64 * 1024
+    runtime_protocol_line_bytes: int = 4 * 1024 * 1024
+    runtime_stop_grace_seconds: float = 5
+    runtime_cleanup_grace_seconds: float = 5
+    runtime_handle_retention_seconds: float = 10 * 60
+    runtime_environment_allowlist: str = (
+        "PATH,HOME,CODEX_HOME,LANG,LC_ALL,TZ,"
+        "HTTPS_PROXY,HTTP_PROXY,NO_PROXY,SSL_CERT_FILE,SSL_CERT_DIR"
+    )
+    runtime_passthrough_environment: str = ""
+
+    runtime_mock_scenario: str = "success"
+    runtime_codex_executable: str = "codex"
+    runtime_codex_docker_program: str = "/usr/local/bin/codex"
+    runtime_codex_use_user_config: bool = False
+
+    runtime_docker_executable: str = "docker"
+    runtime_docker_image: str = "superagent-runtime-mock:06"
+    runtime_docker_user: str = "65532:65532"
+    runtime_docker_cpu_limit: str = "1.0"
+    runtime_docker_memory_limit: str = "512m"
+    runtime_docker_pids_limit: int = 128
 
     def database_url(self) -> URL:
         return URL.create(
