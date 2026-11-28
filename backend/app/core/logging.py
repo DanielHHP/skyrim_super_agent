@@ -15,6 +15,8 @@ EXTRA_FIELDS = (
     "runtime_status",
     "runtime_unknown_event_types",
     "runtime_resource_id",
+    "chat_run_id",
+    "save_attempt",
     "error_type",
 )
 

@@ -2,6 +2,86 @@
 
 验收日期：2026-11-28
 
+## 第 07 节：Chat、会话与流式回复
+
+### 交付范围
+
+- 新增 `chat_sessions`、`chat_messages`、`chat_runs`、`chat_cli_sessions`
+  和 `chat_usage`；时间列使用 MySQL `DATETIME(6)`，应用写入 UTC，消息正文
+  使用 `MEDIUMTEXT` 以覆盖 1 MiB 回复预算。
+- 新增新建/列举 Session、查询历史、POST SSE 发送和停止接口；所有查询按服务端
+  固定身份过滤。
+- 同一 Session 使用行锁原子占用；先提交两条消息与 pending Run，再启动 Runtime。
+  Runtime Run ID 在句柄返回后关联，CLI Session ID 单独保存，不向前端返回。
+- 后台任务独占读取 Runtime；SSE 只读 256 条/256 KiB 展示队列。回复最多
+  1 MiB，超限继续读取终态并标记截断。
+- Local Mock 第二轮实际传入已保存 CLI Session 引用；Docker 不满足恢复能力时
+  由 Runtime 明确失败，不回退 Local。
+- 停止、保存失败、中断恢复、Local Runtime ID/CLI ID 分离、Mock 用量和页面
+  安全文本渲染均有自动化或端到端证据。
+
+### 自动化检查
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `python -m compileall -q app tests migrations` | 通过 |
+| 后端测试 | `python -m pytest -q` | 51 passed，1 个 Docker 集成项按标记跳过 |
+| 迁移一致性 | `python -m alembic check` | 无新升级操作 |
+| 前端测试 | `npm test` | 8 passed |
+| 前端构建 | `npm run build` | TypeScript + Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过 |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+
+后端测试覆盖：
+
+- 空库执行 `0001 -> 0002`、重复升级、降级回 `0001` 再升级；
+- 正常主链 `accepted -> started -> output -> usage -> finished(saved=true)`，
+  sequence 连续；
+- 刷新后消息顺序为 user/assistant，标题由首条消息更新，Runtime/CLI 内部 ID
+  不出现在响应；
+- Local 第二轮使用已保存 CLI 引用；Mock 最终用量不被中间事件重复相加；
+- 同 Session 只允许一组消息/Run、另一个 409，不同 Session 可分别占用；
+- 空白、超长消息 422，未知 Session 安全 404；
+- 慢输出停止返回 accepted，确认退出后保存 `cancelled`；
+- 最终保存失败返回 `save_failed/saved=false`、阻止新发送，恢复写入后解除；
+- 遗留 pending Run 在服务重建后变为 `failed/service_interrupted`，Session
+  `blocked`，不重跑 CLI；
+- 累计用量覆盖 `1000/100 -> 1300/220 = 1300/220`，增量用量按字段求和。
+
+前端测试覆盖：
+
+- 会话空状态、新建真实会话、目标输入启用；
+- 相对 `/api` 路径、健康检查失败重试；
+- SSE 中文跨字节分片、CRLF、心跳注释、多行 `data`、拆包合包；
+- POST 流式事件更新页面，`saved=true` 后用 MySQL 历史替换临时文本；
+- Mock 测试用量标记和纯文本安全渲染。
+
+### Compose 贯通与页面检查
+
+通过 Nginx `8080` 实际执行：
+
+| 检查 | 结果 |
+| --- | --- |
+| `/api/v1/health/ready` | `200`，数据库 up |
+| 新建 Session | `200`，返回服务端 Session ID 和 UTC 时间 |
+| POST 发送 | Nginx 逐段返回 accepted、started、3 个 output、usage、finished |
+| 完成保存 | `finished.saved=true`，`status=succeeded` |
+| 刷新历史 | 返回 user/assistant 两条消息，Mock 来源 `mock_test_data` |
+| 服务与日志 | mysql、backend、frontend 健康；访问与 Runtime 日志为 JSON |
+| 桌面视口 | 1440×1000 三栏 Chat 布局正常 |
+| 移动视口 | CDP 390px 实测 `scrollWidth=390`，无横向溢出；页头保持可见 |
+
+### 第 07 节边界
+
+- 固定身份仅用于受信任教学环境；尚未接入企业登录、多租户或授权。
+- 后台监管是单进程任务，不提供持久任务队列、历史 SSE 重放或刷新后接回旧流。
+- 服务重启会把旧 Local/容器资源视为未确认并阻塞 Session，不尝试重跑。
+- Compose 工作区位于后端容器内；重建容器后旧工作区不会持久保留，相关 Session
+  应按阻塞边界处理并新建聊天。
+- 本轮未重新执行真实 Codex CLI 或 Docker Runtime 集成测试；它们沿用第 06 节
+  能力边界，不能把 Mock Chat 验收等同于真实模型或强隔离验收。
+
 ## 第 06 节：插件化 CLI Runtime
 
 ### 交付与接口

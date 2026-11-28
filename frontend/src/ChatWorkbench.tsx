@@ -1,0 +1,778 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+
+import {
+  ApiError,
+  createChatSession,
+  getChatHistory,
+  listChatSessions,
+  sendChatMessage,
+  stopChatRun,
+  type ChatMessage,
+  type ChatSession,
+  type ChatStreamEvent,
+  type ChatUsage,
+} from "./api";
+import ServiceStatus from "./ServiceStatus";
+import { consumeChatStream } from "./sse";
+
+const SESSION_STATUS: Record<string, string> = {
+  idle: "空闲",
+  running: "执行中",
+  save_failed: "保存失败",
+  blocked: "已阻塞",
+  pending: "等待中",
+  succeeded: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  timed_out: "已超时",
+  stopping: "停止中",
+  disconnected: "连接异常",
+  unknown: "状态未知",
+};
+
+function statusLabel(status: string | null | undefined): string {
+  return status ? SESSION_STATUS[status] || status : "";
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    return `${error.message}（${error.code}）`;
+  }
+  return error instanceof Error ? error.message : "请求失败";
+}
+
+function formatTime(value: string): string {
+  const timestamp = new Date(value);
+  if (Number.isNaN(timestamp.getTime())) {
+    return "";
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(timestamp);
+}
+
+function optimisticMessage(
+  id: string,
+  role: "user" | "assistant",
+  content: string,
+  runId: string,
+): ChatMessage {
+  return {
+    message_id: id,
+    run_id: runId,
+    role,
+    content,
+    status: role === "assistant" ? "pending" : null,
+    truncated: false,
+    error: null,
+    usage: null,
+    created_at: new Date().toISOString(),
+  };
+}
+
+function updateAssistant(
+  messages: ChatMessage[],
+  assistantId: string,
+  update: (message: ChatMessage) => ChatMessage,
+): ChatMessage[] {
+  return messages.map((message) =>
+    message.message_id === assistantId ? update(message) : message,
+  );
+}
+
+function UsageSummary({ usage }: { usage: ChatUsage | null }) {
+  if (!usage) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (usage.input_tokens !== null) {
+    parts.push(`输入 ${usage.input_tokens}`);
+  }
+  if (usage.output_tokens !== null) {
+    parts.push(`输出 ${usage.output_tokens}`);
+  }
+  if (usage.source === "mock_test_data") {
+    parts.push("Mock 测试用量");
+  } else if (usage.source) {
+    parts.push(usage.source);
+  }
+  if (usage.cost !== null) {
+    parts.push(
+      `${usage.currency || ""} ${usage.cost.toFixed(4)}`.trim(),
+    );
+  }
+  if (!parts.length) {
+    return null;
+  }
+  return <span className="message-usage">{parts.join(" · ")}</span>;
+}
+
+export default function ChatWorkbench() {
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [selectedSession, setSelectedSession] =
+    useState<ChatSession | null>(null);
+  const [draft, setDraft] = useState("");
+  const [loadingSessions, setLoadingSessions] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [composerError, setComposerError] = useState<string | null>(
+    null,
+  );
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const messageScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshSessions = useCallback(async () => {
+    const next = await listChatSessions();
+    setSessions(next);
+    setSelectedId((current) => {
+      if (current && next.some((item) => item.session_id === current)) {
+        return current;
+      }
+      return next[0]?.session_id || null;
+    });
+    return next;
+  }, []);
+
+  const refreshMessages = useCallback(async (sessionId: string) => {
+    const history = await getChatHistory(sessionId);
+    setMessages(history.messages);
+    setSessions((current) =>
+      current.map((session) =>
+        session.session_id === sessionId
+          ? {
+              ...session,
+              title: history.title,
+              status: history.status,
+              error: history.error,
+            }
+          : session,
+      ),
+    );
+    setSelectedSession((current) =>
+      current?.session_id === sessionId
+        ? {
+            ...current,
+            title: history.title,
+            status: history.status,
+            error: history.error,
+          }
+        : current,
+    );
+    return history;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingSessions(true);
+    refreshSessions()
+      .catch((error) => {
+        if (active) {
+          setNotice(`会话列表加载失败：${errorText(error)}`);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingSessions(false);
+        }
+      });
+    return () => {
+      active = false;
+      streamAbortRef.current?.abort();
+    };
+  }, [refreshSessions]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setMessages([]);
+      setSelectedSession(null);
+      return;
+    }
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setSending(false);
+    let active = true;
+    setLoadingMessages(true);
+    setComposerError(null);
+    refreshMessages(selectedId)
+      .then((history) => {
+        if (active) {
+          setSelectedSession((current) =>
+            current?.session_id === selectedId
+              ? current
+              : sessions.find(
+                  (item) => item.session_id === selectedId,
+                ) || {
+                  session_id: history.session_id,
+                  title: history.title,
+                  status: history.status,
+                  updated_at: new Date().toISOString(),
+                  error: history.error,
+                },
+          );
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setNotice(`消息加载失败：${errorText(error)}`);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingMessages(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshMessages, selectedId]);
+
+  useEffect(() => {
+    const target = messageScrollRef.current;
+    if (target) {
+      target.scrollTop = target.scrollHeight;
+    }
+  }, [messages]);
+
+  const chooseSession = (session: ChatSession) => {
+    if (session.session_id === selectedId) {
+      return;
+    }
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setSending(false);
+    setSelectedSession(session);
+    setSelectedId(session.session_id);
+  };
+
+  const newSession = async () => {
+    setCreating(true);
+    setNotice(null);
+    setComposerError(null);
+    try {
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      setSending(false);
+      const created = await createChatSession();
+      const nextSession: ChatSession = {
+        session_id: created.session_id,
+        title: created.title,
+        status: created.status,
+        updated_at: created.created_at,
+        error: null,
+      };
+      setSessions((current) => [nextSession, ...current]);
+      setSelectedSession(nextSession);
+      setSelectedId(nextSession.session_id);
+      setMessages([]);
+    } catch (error) {
+      setNotice(`新建会话失败：${errorText(error)}`);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const send = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (
+      !selectedId ||
+      !draft.trim() ||
+      sending ||
+      selectedSession?.status !== "idle"
+    ) {
+      return;
+    }
+    const content = draft.trim();
+    const sessionId = selectedId;
+    const abort = new AbortController();
+    streamAbortRef.current = abort;
+    setSending(true);
+    setComposerError(null);
+    setNotice(null);
+    try {
+      const response = await sendChatMessage(
+        sessionId,
+        content,
+        abort.signal,
+      );
+      setDraft("");
+      const temporaryRunId = `pending-${Date.now()}`;
+      const temporaryAssistantId = `assistant-${Date.now()}`;
+      setMessages((current) => [
+        ...current,
+        optimisticMessage(
+          `user-${Date.now()}`,
+          "user",
+          content,
+          temporaryRunId,
+        ),
+        optimisticMessage(
+          temporaryAssistantId,
+          "assistant",
+          "",
+          temporaryRunId,
+        ),
+      ]);
+      setSessions((current) =>
+        current.map((session) =>
+          session.session_id === sessionId
+            ? { ...session, status: "running", error: null }
+            : session,
+        ),
+      );
+      setSelectedSession((current) =>
+        current?.session_id === sessionId
+          ? { ...current, status: "running", error: null }
+          : current,
+      );
+
+      let assistantId = temporaryAssistantId;
+      let receivedFinished = false;
+      let saved = false;
+      let streamError: string | null = null;
+      await consumeChatStream(response, (streamEvent: ChatStreamEvent) => {
+        if (streamEvent.session_id !== sessionId) {
+          return;
+        }
+        if (streamEvent.type === "accepted") {
+          const nextAssistantId = String(
+            streamEvent.data.assistant_message_id || temporaryAssistantId,
+          );
+          const nextUserId = String(
+            streamEvent.data.user_message_id || "",
+          );
+          assistantId = nextAssistantId;
+          setMessages((current) =>
+            current.map((message) => {
+              if (
+                message.role === "assistant" &&
+                message.message_id === temporaryAssistantId
+              ) {
+                return {
+                  ...message,
+                  message_id: nextAssistantId,
+                  run_id: streamEvent.run_id,
+                };
+              }
+              if (
+                message.role === "user" &&
+                message.run_id === temporaryRunId
+              ) {
+                return {
+                  ...message,
+                  message_id: nextUserId || message.message_id,
+                  run_id: streamEvent.run_id,
+                };
+              }
+              return message;
+            }),
+          );
+        } else if (streamEvent.type === "started") {
+          setMessages((current) =>
+            updateAssistant(current, assistantId, (message) => ({
+              ...message,
+              status: "running",
+            })),
+          );
+        } else if (streamEvent.type === "output") {
+          const text = String(streamEvent.data.text || "");
+          const truncated = Boolean(streamEvent.data.truncated);
+          setMessages((current) =>
+            updateAssistant(current, assistantId, (message) => ({
+              ...message,
+              content: message.content + text,
+              truncated: message.truncated || truncated,
+            })),
+          );
+        } else if (streamEvent.type === "usage") {
+          const usage = streamEvent.data as unknown as ChatUsage;
+          setMessages((current) =>
+            updateAssistant(current, assistantId, (message) => ({
+              ...message,
+              usage,
+            })),
+          );
+        } else if (streamEvent.type === "error") {
+          streamError = String(
+            streamEvent.data.message || "Agent 执行失败",
+          );
+          const code = String(streamEvent.data.code || "AGENT_ERROR");
+          setMessages((current) =>
+            updateAssistant(current, assistantId, (message) => ({
+              ...message,
+              status: code === "save_failed" ? "save_failed" : "error",
+              error: { code, message: streamError || "Agent 执行失败" },
+            })),
+          );
+        } else if (streamEvent.type === "finished") {
+          receivedFinished = true;
+          saved = Boolean(streamEvent.data.saved);
+          const status = String(streamEvent.data.status || "unknown");
+          const truncated = Boolean(streamEvent.data.truncated);
+          setMessages((current) =>
+            updateAssistant(current, assistantId, (message) => ({
+              ...message,
+              status: saved ? status : "save_failed",
+              truncated: message.truncated || truncated,
+            })),
+          );
+        }
+      });
+      if (!receivedFinished) {
+        setNotice(
+          "流式连接在完成事件前关闭。后台可能已保存结果，请刷新查看。",
+        );
+        await refreshMessages(sessionId).catch(() => undefined);
+      } else if (saved) {
+        await refreshMessages(sessionId);
+      } else {
+        setNotice("回复已生成，但保存失败；该会话暂时不能继续发送。");
+      }
+      await refreshSessions().catch(() => undefined);
+    } catch (error) {
+      if (abort.signal.aborted) {
+        return;
+      }
+      setComposerError(errorText(error));
+      setDraft(content);
+      const rejectedBeforeStream =
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500;
+      if (!rejectedBeforeStream) {
+        setNotice(
+          "连接异常，消息可能已经保存。请先刷新历史确认后再决定是否重发。",
+        );
+        await refreshMessages(sessionId).catch(() => undefined);
+        await refreshSessions().catch(() => undefined);
+      }
+    } finally {
+      if (streamAbortRef.current === abort) {
+        streamAbortRef.current = null;
+        setSending(false);
+      }
+    }
+  };
+
+  const stop = async () => {
+    if (!selectedId) {
+      return;
+    }
+    setNotice("正在请求停止；确认退出前会话仍保持占用。");
+    try {
+      const result = await stopChatRun(selectedId);
+      if (!result.accepted) {
+        setNotice("当前没有可停止的运行，正在刷新状态。");
+        await refreshMessages(selectedId).catch(() => undefined);
+        await refreshSessions().catch(() => undefined);
+        return;
+      }
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        const history = await refreshMessages(selectedId);
+        if (history.status !== "running") {
+          await refreshSessions().catch(() => undefined);
+          setNotice("运行已结束，保存结果已刷新。");
+          return;
+        }
+      }
+      setNotice("停止仍在确认资源退出。请稍后刷新查看结果。");
+    } catch (error) {
+      setNotice(`停止请求失败：${errorText(error)}`);
+    }
+  };
+
+  const onComposerKeyDown = (
+    event: KeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  const busy =
+    sending ||
+    selectedSession?.status === "running" ||
+    selectedSession?.status === "save_failed";
+  const blocked = selectedSession?.status === "blocked";
+  const canStop =
+    sending || selectedSession?.status === "running";
+
+  return (
+    <div className="workbench">
+      <aside className="agent-rail" aria-label="聊天会话列表">
+        <div className="rail-heading">
+          <span>聊天会话</span>
+          <span className="count-pill">{sessions.length}</span>
+        </div>
+        <button
+          className="button button--wide"
+          type="button"
+          onClick={() => void newSession()}
+          disabled={creating}
+        >
+          {creating ? "正在新建…" : "＋ 新建聊天"}
+        </button>
+        <div className="session-list">
+          {loadingSessions && <p className="side-empty">正在读取会话…</p>}
+          {!loadingSessions && !sessions.length && (
+            <div className="rail-empty">
+              <span className="rail-empty__icon" aria-hidden="true">
+                ＋
+              </span>
+              <p>新建一个聊天，开始执行工作目标。</p>
+            </div>
+          )}
+          {sessions.map((session) => (
+            <button
+              className={
+                session.session_id === selectedId
+                  ? "session-item is-active"
+                  : "session-item"
+              }
+              key={session.session_id}
+              type="button"
+              onClick={() => chooseSession(session)}
+            >
+              <strong>{session.title}</strong>
+              <span>
+                <span
+                  className={`status-dot status-dot--${session.status}`}
+                  aria-hidden="true"
+                />
+                {statusLabel(session.status)} ·{" "}
+                {formatTime(session.updated_at)}
+              </span>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <main className="conversation" aria-label="对话工作台">
+        <div className="conversation__header">
+          <div>
+            <span className="eyebrow">CHAT / RUNTIME</span>
+            <h1>{selectedSession?.title || "今天，想完成什么工作？"}</h1>
+            <p>
+              {selectedSession
+                ? "消息和运行记录会保存到 MySQL；刷新页面后仍可查看。"
+                : "新建或选择一个聊天，再描述你的工作目标。"}
+            </p>
+          </div>
+          <span className="local-chip">
+            {selectedSession
+              ? statusLabel(selectedSession.status)
+              : "本地演示身份"}
+          </span>
+        </div>
+
+        <ServiceStatus />
+
+        {notice && (
+          <div className="chat-notice" role="status">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(null)}>
+              关闭
+            </button>
+          </div>
+        )}
+        {selectedSession?.error && (
+          <div className="chat-notice chat-notice--error" role="alert">
+            <strong>{selectedSession.error.code}</strong>
+            <span>{selectedSession.error.message}</span>
+          </div>
+        )}
+
+        <div
+          className="message-scroll"
+          aria-live="polite"
+          ref={messageScrollRef}
+        >
+          {loadingMessages && (
+            <p className="message-loading">正在读取历史消息…</p>
+          )}
+          {!loadingMessages && !messages.length && (
+            <div className="welcome-card">
+              <span className="welcome-card__symbol" aria-hidden="true">
+                ✦
+              </span>
+              <div>
+                <h2>{selectedId ? "从一个目标开始" : "尚未选择聊天"}</h2>
+                <p>
+                  {selectedId
+                    ? "默认使用 Mock CLI 与 Local 环境，输出会明确标记为测试数据。"
+                    : "左侧可以新建聊天；所有消息都来自真实后端记录。"}
+                </p>
+              </div>
+            </div>
+          )}
+          {messages.map((message) => (
+            <article
+              className={`message message--${message.role}`}
+              key={`${message.run_id}-${message.message_id}`}
+            >
+              <div className="message__meta">
+                <strong>
+                  {message.role === "user" ? "你" : "SuperAgent"}
+                </strong>
+                <span>{formatTime(message.created_at)}</span>
+                {message.status && (
+                  <span className="message-status">
+                    {statusLabel(message.status)}
+                  </span>
+                )}
+              </div>
+              <div
+                className={
+                  message.status === "error" ||
+                  message.status === "failed" ||
+                  message.status === "save_failed"
+                    ? "message__bubble is-error"
+                    : "message__bubble"
+                }
+              >
+                {message.content ||
+                  (message.role === "assistant" &&
+                  (sending || message.status === "pending")
+                    ? "正在等待 Agent 启动…"
+                    : "（空回复）")}
+              </div>
+              {message.truncated && (
+                <p className="message-hint">
+                  回复超过保存上限，后续文本已截断。
+                </p>
+              )}
+              {message.error && (
+                <p className="message-error">
+                  {message.error.code} · {message.error.message}
+                </p>
+              )}
+              <UsageSummary usage={message.usage} />
+            </article>
+          ))}
+        </div>
+
+        {blocked && (
+          <div className="composer-lock">
+            此聊天已阻塞。为保留旧上下文和资源边界，请新建聊天继续。
+          </div>
+        )}
+
+        <form className="composer" onSubmit={(event) => void send(event)}>
+          <textarea
+            rows={3}
+            aria-label="工作目标"
+            placeholder={
+              selectedId
+                ? "描述目标；Mock 输出是测试数据，不是真实模型结果"
+                : "请先新建或选择聊天"
+            }
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={onComposerKeyDown}
+            disabled={!selectedId || busy || blocked}
+          />
+          {composerError && (
+            <p className="composer-error" role="alert">
+              {composerError}
+            </p>
+          )}
+          <div className="composer__toolbar">
+            <span className="composer-mode">
+              执行方式由服务端配置 · Mock 标记测试数据
+            </span>
+            <span className="composer-shortcut">⌘ / Ctrl + Enter</span>
+            {canStop ? (
+              <button
+                className="button button--danger"
+                type="button"
+                onClick={() => void stop()}
+              >
+                停止
+              </button>
+            ) : (
+              <button
+                className="button button--primary"
+                type="submit"
+                disabled={!selectedId || !draft.trim() || blocked}
+              >
+                发送
+              </button>
+            )}
+          </div>
+        </form>
+      </main>
+
+      <aside className="info-panel" aria-label="Agent 工作信息">
+        <section className="info-panel__summary">
+          <span className="agent-mark" aria-hidden="true">
+            ✦
+          </span>
+          <div>
+            <div className="agent-mark__title">
+              <h2>SuperAgent</h2>
+              <span className="mode-badge">已接入</span>
+            </div>
+            <p>固定 Agent · 服务端配置执行环境</p>
+          </div>
+        </section>
+
+        <section className="side-card">
+          <div className="side-card__heading">
+            <h2>当前执行</h2>
+          </div>
+          <dl className="runtime-facts">
+            <div>
+              <dt>Adapter</dt>
+              <dd>服务端配置</dd>
+            </div>
+            <div>
+              <dt>环境</dt>
+              <dd>默认 Local（无隔离）</dd>
+            </div>
+            <div>
+              <dt>身份</dt>
+              <dd>服务端本地身份</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="side-card">
+          <div className="side-card__heading">
+            <h2>运行边界</h2>
+          </div>
+          <p className="runtime-note">
+            页面断开不会取消后台任务；停止后需等待 Runtime
+            确认进程退出。Docker 临时容器不支持跨容器续聊。
+          </p>
+        </section>
+
+        <section className="side-card side-card--method">
+          <div className="side-card__heading">
+            <h2>当前阶段</h2>
+          </div>
+          <ol className="method-list">
+            <li>服务端保存消息与运行</li>
+            <li>后台独占读取 Runtime</li>
+            <li>SSE 逐段展示并落库</li>
+          </ol>
+          <p>任务、成果与多实例恢复仍按后续课程接入。</p>
+        </section>
+      </aside>
+    </div>
+  );
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 
-import ServiceStatus from "./ServiceStatus";
+import ChatWorkbench from "./ChatWorkbench";
 
 type View = "workbench" | "tasks" | "results" | "admin";
 
@@ -44,126 +44,7 @@ function EmptyState({
 }
 
 function Workbench() {
-  return (
-    <div className="workbench">
-      <aside className="agent-rail" aria-label="Agent 列表">
-        <div className="rail-heading">
-          <span>AGENT 列表</span>
-          <span className="count-pill">0</span>
-        </div>
-        <div className="rail-empty">
-          <span className="rail-empty__icon" aria-hidden="true">
-            ＋
-          </span>
-          <p>Agent 接入后将在这里显示</p>
-          <Later />
-        </div>
-        <button className="button button--wide" type="button" disabled>
-          ＋ 新建 Agent
-        </button>
-      </aside>
-
-      <main className="conversation" aria-label="对话工作台">
-        <div className="conversation__header">
-          <div>
-            <span className="eyebrow">SUPERAGENT</span>
-            <h1>今天，想完成什么工作？</h1>
-            <p>
-              描述目标、选择 Agent、补充资料。当前阶段只验证服务基础链路。
-            </p>
-          </div>
-          <span className="local-chip">本地工作台</span>
-        </div>
-
-        <ServiceStatus />
-
-        <div className="conversation__canvas">
-          <div className="welcome-card">
-            <span className="welcome-card__symbol" aria-hidden="true">
-              ✦
-            </span>
-            <div>
-              <h2>工作对话尚未接入</h2>
-              <p>
-                这里不会展示示例回复，也不会创建任务。后续课程将接入
-                Agent Runtime 与真实执行过程。
-              </p>
-            </div>
-            <Later />
-          </div>
-        </div>
-
-        <div className="composer" aria-label="工作目标输入区">
-          <textarea
-            rows={3}
-            disabled
-            aria-label="工作目标"
-            placeholder="工作目标输入将在后续课程开放"
-          />
-          <div className="composer__toolbar">
-            <button className="icon-button" type="button" disabled>
-              <span aria-hidden="true">⌕</span>
-              选择资料
-            </button>
-            <label className="select-wrap">
-              <span className="sr-only">选择 Agent</span>
-              <select disabled defaultValue="">
-                <option value="">选择 Agent · 后续实现</option>
-              </select>
-            </label>
-            <button
-              className="button button--primary"
-              type="button"
-              disabled
-            >
-              发送
-            </button>
-          </div>
-        </div>
-      </main>
-
-      <aside className="info-panel" aria-label="Agent 工作信息">
-        <section className="info-panel__summary">
-          <span className="agent-mark" aria-hidden="true">
-            ✦
-          </span>
-          <div>
-            <div className="agent-mark__title">
-              <h2>SuperAgent</h2>
-              <Later />
-            </div>
-            <p>理解目标，协调工作</p>
-          </div>
-        </section>
-
-        <section className="side-card">
-          <div className="side-card__heading">
-            <h2>最近任务</h2>
-          </div>
-          <p className="side-empty">暂无任务数据</p>
-        </section>
-
-        <section className="side-card">
-          <div className="side-card__heading">
-            <h2>工作成果</h2>
-          </div>
-          <p className="side-empty">暂无成果数据</p>
-        </section>
-
-        <section className="side-card side-card--method">
-          <div className="side-card__heading">
-            <h2>工作方法</h2>
-          </div>
-          <ol className="method-list">
-            <li>澄清目标</li>
-            <li>确认任务</li>
-            <li>查看交付</li>
-          </ol>
-          <p>完整工作方法将在任务与成果能力接入后生效。</p>
-        </section>
-      </aside>
-    </div>
-  );
+  return <ChatWorkbench />;
 }
 
 function TasksPage() {

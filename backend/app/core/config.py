@@ -60,6 +60,15 @@ class Settings(BaseSettings):
     runtime_docker_memory_limit: str = "512m"
     runtime_docker_pids_limit: int = 128
 
+    chat_identity: str = "local-dev-user"
+    chat_agent_id: str = "superagent.default"
+    chat_model_id: str | None = None
+    chat_max_message_bytes: int = 32 * 1024
+    chat_max_reply_bytes: int = 1024 * 1024
+    chat_event_queue_max_events: int = 256
+    chat_event_queue_max_bytes: int = 256 * 1024
+    chat_save_max_retries: int = 3
+
     def database_url(self) -> URL:
         return URL.create(
             "mysql+pymysql",

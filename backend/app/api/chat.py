@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+from fastapi import APIRouter, Body, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict
+
+from app.api.response import ok, request_id_of, respond
+from app.chat.errors import ChatServiceError
+from app.chat.service import ChatService
+from app.chat.stream import ChatDisplayQueue
+
+router = APIRouter(prefix="/chat")
+
+
+class CreateSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class SendMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    content: str
+
+
+def _chat_service(request: Request) -> ChatService:
+    return request.app.state.chat_service
+
+
+def _sse_response(
+    request: Request,
+    queue: ChatDisplayQueue,
+) -> StreamingResponse:
+    async def generate() -> AsyncIterator[str]:
+        queue.claim_subscriber()
+        try:
+            while not await request.is_disconnected():
+                try:
+                    event = await asyncio.wait_for(
+                        queue.next_event(), timeout=15
+                    )
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if event is None:
+                    return
+                yield event.to_sse()
+        except asyncio.CancelledError:
+            # Losing this display subscriber must never cancel the Chat
+            # background task or its Runtime event consumer.
+            return
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "X-Request-ID": request_id_of(request),
+        },
+    )
+
+
+@router.post("/sessions")
+async def create_session(
+    request: Request,
+    _payload: CreateSessionRequest | None = Body(default=None),
+) -> JSONResponse:
+    data = await _chat_service(request).create_session()
+    return ok(request, data)
+
+
+@router.get("/sessions")
+async def list_sessions(request: Request) -> JSONResponse:
+    data = await _chat_service(request).list_sessions()
+    return ok(request, data)
+
+
+@router.get("/sessions/{session_id}/messages")
+async def list_messages(
+    request: Request, session_id: str
+) -> JSONResponse:
+    data = await _chat_service(request).messages(session_id)
+    return ok(request, data)
+
+
+@router.post(
+    "/sessions/{session_id}/messages",
+    response_model=None,
+)
+async def send_message(
+    request: Request,
+    session_id: str,
+    payload: SendMessageRequest,
+) -> Response:
+    try:
+        queue = await _chat_service(request).send_message(
+            session_id,
+            payload.content,
+            request_id_of(request),
+        )
+    except ChatServiceError as exc:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+    return _sse_response(request, queue)
+
+
+@router.post("/sessions/{session_id}/stop")
+async def stop_run(
+    request: Request,
+    session_id: str,
+    _payload: CreateSessionRequest | None = Body(default=None),
+) -> JSONResponse:
+    data = await _chat_service(request).stop(session_id)
+    return ok(request, data)

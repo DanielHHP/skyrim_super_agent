@@ -2,9 +2,11 @@
 
 ## 总体状态
 
-第 05 节初始化任务和第 06 节 CLI Runtime 已完成。Mock、Local 与 Docker
-契约已验证；Codex CLI 已确认安装和命令协议，并在显式加载受信任本机配置后
-完成一次真实模型冒烟，取得 `succeeded` 结果、线程 UUID 和 Token 用量。
+第 05 节初始化任务、第 06 节 CLI Runtime 和第 07 节 Chat 已完成。Chat
+已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local 续聊、保存失败和重启中断
+恢复。Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，
+并在显式加载受信任本机配置后完成一次真实模型冒烟，取得 `succeeded` 结果、
+线程 UUID 和 Token 用量。
 生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
 [待确认问题](open-questions.md)。
 
@@ -38,6 +40,12 @@
 | 完成 | Codex 适配 | `exec --json`、线程 ID、沙箱、脱敏协议夹具、错误/未知类型/用量映射 |
 | 完成 | Runtime 自检与演示 | `python -m app.runtime.demo` 无 Web 贯通和自检输出 |
 | 完成 | Runtime 测试 | Local 契约、协议夹具和可选 Docker 集成测试 |
+| 完成 | Chat 数据迁移 | Session、Message、Chat Run、CLI 关联、Usage 从空库迁移 |
+| 完成 | Chat API | 新建、列表、历史、发送 SSE、停止，404/409/422 契约 |
+| 完成 | Chat 后台监管 | accepted 先入队、Runtime 句柄关联、唯一事件读取者、终态保存 |
+| 完成 | Chat 故障处理 | 取消、断线、保存失败重试、重启 service_interrupted 阻塞 |
+| 完成 | Chat 页面与代理 | 会话、消息、流式、停止、安全文本、Nginx 无缓冲 |
+| 完成 | Chat 自动化测试 | 后端 51 passed（1 Docker 项跳过），前端 8 passed |
 
 ## 主要交付
 

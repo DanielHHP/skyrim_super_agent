@@ -1,16 +1,17 @@
 # SuperAgent Python
 
-SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路和第
-06 节插件化 CLI Runtime：
+SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路、第
+06 节插件化 CLI Runtime 和第 07 节 Chat：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
-控制面（后续接入） -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
+Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 ```
 
-页面仍只提供第 05 节的真实存活/就绪状态。第 06 节新增的 Runtime 是进程内
-Python API 和命令行演示，不新增 HTTP、Chat、SSE、任务持久化或浏览器提交
-宿主机路径。Mock 输出是测试数据，不是真实模型结果。
+工作台已提供真实会话创建、消息保存、流式回复、停止和刷新历史。会话、消息、
+Chat Run、CLI 会话关联和用量保存在 MySQL；每次运行由一个后台任务独占读取
+Runtime，SSE 只消费单独的有界展示队列。Mock 输出是测试数据，不是真实模型
+结果。账号、任务调度、工作成果、多实例和跨重启恢复仍不属于当前范围。
 
 ## 技术栈
 
@@ -92,8 +93,9 @@ npm run build
 ```
 
 测试覆盖存活、就绪成功/数据库不可用、统一错误结构与请求标识、空库迁移、
-页面行为，以及 Runtime 的协议分片、成功/失败、取消/超时、有界输出、会话、
-工作区校验和 Local/Docker 清理契约。
+Chat 并发占用、SSE 事件顺序、Local 续聊、取消、保存失败重试、服务中断恢复、
+页面与 SSE 分片解析，以及 Runtime 的协议分片、成功/失败、取消/超时、
+有界输出、工作区校验和 Local/Docker 清理契约。
 
 ## Docker Compose
 
@@ -133,12 +135,75 @@ docker compose down
 docker compose down -v
 ```
 
+## Chat（第 07 节）
+
+### 使用方式
+
+迁移到最新版本并启动前后端后，在工作台点击“新建聊天”，输入目标并发送。
+默认执行方式是服务端配置的 `mock` 适配器 + `local` 环境：
+
+```bash
+cd backend
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+接口位于 `/api/v1/chat/...`。发送接口使用 `fetch` POST，返回
+`text/event-stream`；事件固定为 `accepted`、`started`、`output`、可选
+`usage`、可选 `error` 和唯一的 `finished`。`accepted` 先于 Runtime
+启动登记，`finished.saved=true` 后页面重新读取 MySQL 历史。
+
+### 数据与运行边界
+
+- Session 固定所属服务端开发身份和稳定 Agent 引用；浏览器不能提供身份、
+  Adapter、环境、模型、程序、路径、挂载参数或环境变量。
+- 每次 Session 在 Runtime 允许根目录下创建独立工作区。Local 使用已保存的
+  CLI 会话引用续聊；Docker 临时容器不支持续聊，也不会回退 Local。
+- 同一 Session 在短事务中通过行锁检查并设置 `current_run_id`。两个并发发送
+  只有一组消息和 Chat Run 能提交，另一个返回 `409`。
+- 用户消息、待填充 AI 消息和 `pending` Chat Run 先提交，再启动 Runtime。
+  Runtime 句柄返回后才保存 `runtime_run_id`；CLI 引用单独保存，二者及 Chat
+  Run ID 不混用，也不向前端返回后两者。
+- 页面断开或切换会话只停止展示订阅，后台仍读取 Runtime、保存回复和用量。
+  用户点击停止才调用 Runtime 取消；确认进程退出后才写取消终态。
+- AI 回复默认最多保存 1 MiB。SSE 展示队列默认最多 256 条、256 KiB；
+  队列满时只断开展示，后台继续读取到结束、会话和用量。Runtime 事件缓冲沿用
+  第 06 节的 1 MiB 上限。
+- 最终数据库写入失败时返回 `error.code=save_failed` 和
+  `finished.saved=false`，Session 在内存中标记为 `save_failed` 并阻止新发送；
+  默认再做 3 次写入重试，仍失败则保持阻塞。重启后内存标记丢失，遗留
+  `pending/running` 会安全标记为 `service_interrupted`，不会重跑 CLI。
+
+服务重启时无法确认旧 Local 进程或容器已退出，相关 Session 保持
+`blocked`。受控恢复前应先按资源标识核对操作系统进程或 Docker 容器；本课
+不提供“只改数据库状态”来绕过资源核对的接口。浏览器刷新只读取已持久化消息，
+不会伪装实时接回旧 SSE。本课也没有发送幂等键；网络异常后应先查历史，页面
+不会自动补发。
+
+### Chat 配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CHAT_IDENTITY` | `local-dev-user` | 单实例受信任教学身份，不可由浏览器指定 |
+| `CHAT_AGENT_ID` | `superagent.default` | 稳定 Agent 引用 |
+| `CHAT_MODEL_ID` | 空 | 可选服务端固定模型；空值不指定 |
+| `CHAT_MAX_MESSAGE_BYTES` | `32768` | 用户消息 UTF-8 上限 |
+| `CHAT_MAX_REPLY_BYTES` | `1048576` | AI 回复保存与展示上限 |
+| `CHAT_EVENT_QUEUE_MAX_EVENTS` | `256` | 单个 SSE 展示队列事件上限 |
+| `CHAT_EVENT_QUEUE_MAX_BYTES` | `262144` | 单个 SSE 展示队列字节上限 |
+| `CHAT_SAVE_MAX_RETRIES` | `3` | 最终保存失败后的额外重试次数 |
+
+Compose 的 Local 指后端容器内部：Mock 可直接使用；容器内的真实 CLI 及其
+授权需要单独安装和配置。宿主机 Local 与 Compose Local 不是同一个执行环境。
+Nginx 已关闭 `/api/` 响应缓冲并延长读取超时，以便逐段转发 SSE。
+
 ## CLI Runtime（第 06 节）
 
 运行层入口是 `app.runtime.RuntimeManager`，支持提交、单一消费者事件流、
 幂等取消、重复等待结果和显式释放句柄。默认使用 `mock` 适配器与 `local`
 插件，事件缓冲上限 1 MiB，单条展示输出上限 64 KiB，终态句柄保留 10 分钟。
-运行状态只在内存中；服务重启不会恢复，当前也没有 Chat/Task HTTP 接口。
+Runtime 句柄和实时事件只在进程内；Chat 记录已持久化，但服务重启不会恢复旧
+CLI 进程或重放 SSE。任务调度与 Watchdog 留给第 08 节。
 
 ### 自检与 Mock 演示
 
@@ -215,8 +280,14 @@ Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表�
 
 - `GET /api/v1/health/live`：进程可响应即返回 `200`，不检查数据库。
 - `GET /api/v1/health/ready`：数据库可连接并执行 `SELECT 1` 时返回 `200`，否则返回 `503`，错误码为 `DEPENDENCY_UNAVAILABLE`。
+- `POST /api/v1/chat/sessions`：创建服务端身份下的聊天和独立工作区。
+- `GET /api/v1/chat/sessions`：按更新时间稳定列出当前身份的会话。
+- `GET /api/v1/chat/sessions/{id}/messages`：读取按时间、ID 稳定排序的历史。
+- `POST /api/v1/chat/sessions/{id}/messages`：保存消息与 Run 后返回本轮 SSE。
+- `POST /api/v1/chat/sessions/{id}/stop`：登记停止并请求对应 Runtime 句柄取消。
 - 每个请求由服务端生成 `request_id`，同时写入响应 JSON、`X-Request-ID` 响应头和 JSON 日志。
-- `422` 使用 `VALIDATION_ERROR`，`404` 使用 `NOT_FOUND`，未处理异常使用 `500`/`INTERNAL_ERROR`。
+- 空白或超长消息为 `422`；会话不存在为安全的 `404`；运行占用或阻塞为
+  `409`；未处理异常使用 `500`/`INTERNAL_ERROR`。
 
 就绪检查只验证数据库连接和轻量查询，不验证迁移是否执行，因此部署时必须单独运行 `alembic upgrade head`。
 

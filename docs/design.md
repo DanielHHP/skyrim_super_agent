@@ -15,9 +15,19 @@
 ```
 
 交付边界是一次运行的提交、事件、取消、结果和资源清理。模型调用、Agent
-Loop 和上下文处理由原生 CLI 负责。账号、Chat、任务、工作成果、模型 API
-适配器、后台调度和跨重启恢复仍不属于当前实现，不创建占位成功接口，也不
-展示伪造数据。
+Loop 和上下文处理由原生 CLI 负责。
+
+第 07 节在 Runtime 之上增加 Chat 控制面：
+
+```text
+浏览器 fetch POST -> Chat API -> MySQL 原子保存 -> 后台独占读取 Runtime
+                                      |                    |
+                                      +-> SSE 有界展示队列 <-+
+```
+
+这里的后台是当前 FastAPI 单进程内任务，不是持久任务队列。服务重启只将遗留
+运行安全标记为中断，不重新执行 CLI。账号、任务、工作成果、后台调度和跨重启
+恢复仍不属于当前实现，不创建占位成功接口，也不展示伪造数据。
 
 ## 目录与模块
 
@@ -39,6 +49,10 @@ Loop 和上下文处理由原生 CLI 负责。账号、Chat、任务、工作成
 - `backend/app/runtime/events.py`：单消费者、有界事件缓冲。
 - `backend/app/runtime/mock_cli.py`：确定性的测试 CLI。
 - `backend/app/runtime/demo.py`：无 Web 的自检与最小贯通演示。
+- `backend/app/chat/service.py`：Chat 事务、后台监管、停止、保存重试和中断恢复。
+- `backend/app/chat/stream.py`：单订阅者、有界 SSE 展示队列与事件编码。
+- `backend/app/api/chat.py`：会话、历史、发送和停止接口。
+- `backend/app/db/models.py`：Session、Message、Chat Run、CLI 关联与 Usage。
 
 SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready` 是同步路由，FastAPI 在线程池中执行阻塞查询。引擎统一设置 3 秒连接、读取和写入超时。
 
@@ -46,9 +60,11 @@ SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready`
 
 - `frontend/src/App.tsx`：工作台、任务、工作成果、管理四个页面及壳层导航。
 - `frontend/src/ServiceStatus.tsx`：首屏检查一次就绪状态，支持失败后手动重试。
-- `frontend/src/api.ts`：仅使用相对路径 `/api/v1/health/ready`。
+- `frontend/src/api.ts`：使用相对 `/api` 路径的 Chat 与健康请求。
+- `frontend/src/ChatWorkbench.tsx`：真实会话、消息、发送和停止工作台。
+- `frontend/src/sse.ts`：UTF-8 流解码与 SSE 拆包解析。
 - `frontend/src/styles.css`：参考静态 Demo 的三栏工作台、顶部导航和窄屏重排。
-- `frontend/src/App.test.tsx`：导航、未实现控件、相对 API 和重试行为。
+- `frontend/src/App.test.tsx`：导航、Chat 主链、相对 API 和重试行为。
 
 页面状态由 hash 表示，例如 `#/tasks`。没有引入 Router 依赖；刷新时可以从 hash 恢复当前页面。
 
@@ -86,6 +102,29 @@ Compose 中的应用不自动迁移。启动顺序是 MySQL 健康、单独运�
 保留 10 分钟再回收。以上状态全部在单进程内存中，服务重启后不恢复。
 运行日志始终带独立的 `runtime_run_id`；若上层传入服务端生成的
 `request_id`，日志同时保留该入口标识，两者都不作为身份或授权凭据。
+
+Chat 只有在 `RuntimeManager.submit()` 返回句柄后才保存 Runtime Run ID，在
+收到 `started` 后才把 Chat Run 从 `pending` 更新为 `running`。Chat Run ID、
+Runtime Run ID 和 CLI Session ID 分属不同字段。后台任务负责读取 Runtime
+事件，SSE 生成器不读取 Runtime。
+
+## Chat 数据与事务
+
+MySQL 保存 `chat_sessions`、`chat_messages`、`chat_runs`、
+`chat_cli_sessions` 和 `chat_usage`。会话固定所属身份、Agent、Adapter、环境、
+模型快照和独立工作区。每次发送在 `SELECT ... FOR UPDATE` 短事务中检查占用，
+一次创建用户消息、待填充 AI 消息和 pending Run，再设置
+`current_run_id`。事务失败时 Runtime 不会启动。
+
+最终保存使用独立短事务更新回复、Run、Session、CLI 引用和 Usage，并仅在
+`current_run_id` 仍指向本轮时清除占用。默认回复上限 1 MiB；SSE 展示队列
+默认 256 条/256 KiB。展示队列满只关闭浏览器展示，后台继续排空 Runtime。
+最终保存失败时页面收到 `save_failed` 和 `saved=false`，该 Session 在进程内
+阻止新发送并最多额外重试 3 次。
+
+服务首次处理 Chat 请求时会恢复遗留 `pending/running`：Run 变为
+`failed/service_interrupted`，Session 变为 `blocked`，不重新提交 CLI。
+由于旧进程或容器退出无法确认，不提供仅修改数据库状态就解除阻塞的接口。
 
 ### 工作区与进程
 
@@ -157,7 +196,9 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 
 ## 页面信息架构
 
-- 工作台：Agent 列表空状态、真实服务状态、禁用的目标输入和资料入口、右侧工作信息空状态。
+- 工作台：真实会话列表、新建聊天、消息区、发送/停止、服务状态和运行边界。
+- 历史消息只来自 MySQL；Mock 输出和用量明确标记为测试数据。
+- 流式输出按纯文本安全渲染，不执行 HTML、脚本或不可信 Markdown HTML。
 - 任务：空状态，创建与调度标注后续实现。
 - 工作成果：空状态，不使用 Demo 文件填充。
 - 管理：用户、Agent、模型、用量职责卡片，明确尚未登录且不读取企业数据。
@@ -166,12 +207,12 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 
 后续功能应继续沿现有模块边界增加：
 
-- Chat 在第 07 节消费 `RuntimeManager` 的事件，并定义会话持久化和 SSE；
-  HTTP 路由不得直接创建 Local/Docker 进程。
+- Chat HTTP 路由只能调用 Chat 领域服务，不得直接创建 Local/Docker 进程。
 - Task 在第 08 节持久化运行摘要和任务状态，通过 Watchdog 标记重启前未结束的
   运行；不尝试恢复旧 CLI 进程。
 - 多实例和远程 Worker 需要把内存句柄替换为持久化任务与受控 Worker 协议，
   当前单进程语义不能直接外推为集群语义。
-- 新业务数据表在对应领域设计；当前只保留用于验证迁移链路的 `system_metadata`。
+- 新业务数据表在对应领域设计；当前已有 `system_metadata` 和 Chat 五张业务表，
+  Task 表及调度状态留给第 08 节。
 - LiteLLM 类模型网关仅作为后续候选架构，需先以独立 PoC 验证 Codex 协议兼容、
   密钥边界、流式/取消、费用和故障切换；当前不引入该依赖。

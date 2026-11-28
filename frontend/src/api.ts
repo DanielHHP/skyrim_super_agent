@@ -1,5 +1,12 @@
 export type ReadyState = "ready" | "unavailable";
 
+export type Envelope<T> = {
+  code: string;
+  message: string;
+  data: T;
+  request_id: string;
+};
+
 type ReadyEnvelope = {
   data?: {
     status?: string;
@@ -23,4 +30,180 @@ export async function fetchReady(
     body.data.database === "up"
     ? "ready"
     : "unavailable";
+}
+
+export type ChatSessionStatus =
+  | "idle"
+  | "running"
+  | "save_failed"
+  | "blocked";
+
+export type ChatSession = {
+  session_id: string;
+  title: string;
+  status: ChatSessionStatus;
+  updated_at: string;
+  error: ChatError | null;
+};
+
+export type ChatError = {
+  code: string;
+  message: string;
+};
+
+export type ChatUsage = {
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  source: string | null;
+  cost: number | null;
+  currency: string | null;
+  cost_source: string | null;
+};
+
+export type ChatMessage = {
+  message_id: string;
+  run_id: string;
+  role: "user" | "assistant";
+  content: string;
+  status: string | null;
+  truncated: boolean;
+  error: ChatError | null;
+  usage: ChatUsage | null;
+  created_at: string;
+};
+
+export type ChatHistory = {
+  session_id: string;
+  title: string;
+  status: ChatSessionStatus;
+  error: ChatError | null;
+  messages: ChatMessage[];
+};
+
+export type StopResult = {
+  session_id: string;
+  run_id: string | null;
+  accepted: boolean;
+  status: string;
+};
+
+export type ChatStreamEvent = {
+  type:
+    | "accepted"
+    | "started"
+    | "output"
+    | "usage"
+    | "error"
+    | "finished";
+  session_id: string;
+  run_id: string;
+  sequence: number;
+  data: Record<string, unknown>;
+};
+
+export class ApiError extends Error {
+  code: string;
+  status: number;
+
+  constructor(message: string, code = "REQUEST_FAILED", status = 0) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function jsonRequest<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...init.headers,
+    },
+  });
+  if (!response.ok) {
+    let body: Partial<Envelope<unknown>> | null = null;
+    try {
+      body = (await response.json()) as Partial<Envelope<unknown>>;
+    } catch {
+      // The status code remains useful when a proxy returns non-JSON.
+    }
+    throw new ApiError(
+      body?.message || `请求失败（HTTP ${response.status}）`,
+      body?.code || "REQUEST_FAILED",
+      response.status,
+    );
+  }
+  const body = (await response.json()) as Envelope<T>;
+  return body.data;
+}
+
+export async function listChatSessions(): Promise<ChatSession[]> {
+  const data = await jsonRequest<{ sessions: ChatSession[] }>(
+    "/api/v1/chat/sessions",
+  );
+  return data.sessions;
+}
+
+export async function createChatSession(): Promise<
+  Omit<ChatSession, "updated_at" | "error"> & {
+    created_at: string;
+  }
+> {
+  return jsonRequest("/api/v1/chat/sessions", {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export async function getChatHistory(
+  sessionId: string,
+): Promise<ChatHistory> {
+  return jsonRequest(
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+  );
+}
+
+export async function sendChatMessage(
+  sessionId: string,
+  content: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const response = await fetch(
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+      signal,
+    },
+  );
+  if (response.ok) {
+    return response;
+  }
+  let body: Partial<Envelope<unknown>> | null = null;
+  try {
+    body = (await response.json()) as Partial<Envelope<unknown>>;
+  } catch {
+    // Keep a stable local message for non-JSON proxy failures.
+  }
+  throw new ApiError(
+    body?.message || `消息未发送（HTTP ${response.status}）`,
+    body?.code || "REQUEST_FAILED",
+    response.status,
+  );
+}
+
+export async function stopChatRun(
+  sessionId: string,
+): Promise<StopResult> {
+  return jsonRequest(
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/stop`,
+    { method: "POST", body: "{}" },
+  );
 }
