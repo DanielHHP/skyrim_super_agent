@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="400" viewBox="0 0 1600 400" role="img" aria-labelledby="title desc">
+<title id="title">前后端基础链路</title>
+<desc id="desc">浏览器打开前端页面，前端请求 Python 后端，后端读取配置、记录日志并检查 MySQL，页面展示真实服务状态。</desc>
+<rect width="1600" height="400" rx="24" fill="#f5f8ff"/>
+<text x="800" y="58" fill="#172d50" font-size="34" font-weight="700" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, sans-serif">SuperAgent 项目初始化：前后端基础链路</text>
+<g fill="#fff" stroke="#8fb3f6" stroke-width="3">
+<rect x="40" y="105" width="320" height="190" rx="16"/>
+<rect x="440" y="105" width="320" height="190" rx="16"/>
+<rect x="840" y="105" width="320" height="190" rx="16"/>
+<rect x="1240" y="105" width="320" height="190" rx="16"/>
+</g>
+<g font-family="PingFang SC, Microsoft YaHei, sans-serif" text-anchor="middle">
+<g font-size="29" font-weight="700" fill="#173764"><text x="200" y="169">浏览器</text><text x="600" y="169">前端页面</text><text x="1000" y="169">Python 后端</text><text x="1400" y="169">服务状态</text></g>
+<g font-size="23" fill="#475d7d"><text x="200" y="221">打开前端页面</text><text x="600" y="221">请求后端 API</text><text x="1000" y="210">读取配置 · 记录日志</text><text x="1000" y="247">检查 MySQL</text><text x="1400" y="221">展示真实检查结果</text></g>
+</g>
+<g stroke="#356bea" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M378 200h44m-12-10 12 10-12 10"/><path d="M778 200h44m-12-10 12 10-12 10"/><path d="M1178 200h44m-12-10 12 10-12 10"/></g>
+<text x="800" y="355" fill="#315388" font-size="22" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, sans-serif">本课先验证页面、服务和数据库之间的基础连接</text>
+</svg>
