@@ -57,8 +57,18 @@ materials/          用户提供的外部只读输入
 - 日志写 stdout 且为 JSON；不得输出数据库密码、令牌、请求正文或异常堆栈。
 - 当前页面只允许展示真实健康状态。其他数据入口显示空状态或“后续实现”，不能使用静态 Demo 数据冒充后台结果。
 - 新增迁移必须可从空数据库执行，并可在已有版本上重复运行到 `head`。
-- 容器基础镜像正式默认使用 AWS Public ECR 官方镜像；Python 构建依赖正式默认使用阿里云 PyPI 镜像，并提供 `PYPI_INDEX_URL` 构建参数供特殊环境覆盖。
 - 保留已有工作；涉及破坏性数据操作、技术栈变更或公开部署时先与用户确认。
+
+## 镜像源决策
+
+2026-11-28 已确认以下镜像源作为项目正式默认配置：
+
+- 容器基础镜像使用 AWS Public ECR 的官方镜像，并固定到明确的版本标签，包括 Python、Node、Nginx 和 MySQL。
+- Python 构建依赖的默认包索引使用阿里云 PyPI 镜像 `https://mirrors.aliyun.com/pypi/simple/`；`pip` 安装构建工具和 `uv sync` 安装项目依赖都使用该默认源。
+- 后端 `Dockerfile` 保留 `PYPI_INDEX_URL` 构建参数，供公司内部源或特殊网络环境覆盖；覆盖源不改变 `uv.lock` 中的依赖版本。
+- 前端继续使用 npm 和已提交的 `package-lock.json`；后端继续使用 `uv` 和已提交的 `uv.lock`。
+- 后续新增或更新容器镜像时沿用 AWS Public ECR 默认源和精确版本标签，不使用浮动的 `latest` 标签。
+- 如需把镜像源改为 Docker Hub、GHCR、公司内部仓库或其他 PyPI 源，应先更新本决策和相关部署文档，再修改配置。
 
 ## 常用命令
 
