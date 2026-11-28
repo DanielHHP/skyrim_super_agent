@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project runtime and local toolchain
+node_modules/
+run/
+.tools/
+frontend/dist/
+*.pid
