@@ -530,3 +530,118 @@ class TaskArtifactRecord(Base):
     created_at: Mapped[datetime] = mapped_column(
         ChatDateTime, server_default=func.now(), nullable=False
     )
+
+
+class AutomationRecord(Base):
+    __tablename__ = "automations"
+    __table_args__ = (
+        Index(
+            "ix_automations_owner_created",
+            "owner_identity",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "ix_automations_enabled_next",
+            "enabled",
+            "next_run_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    goal: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    acceptance_criteria: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    input_template_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    type: Mapped[str] = mapped_column(String(16), nullable=False)
+    timezone: Mapped[str] = mapped_column(String(128), nullable=False)
+    run_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cron: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    overlap_policy: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="skip"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class AutomationRunRecord(Base):
+    __tablename__ = "automation_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "automation_id",
+            "scheduled_at",
+            name="uq_automation_runs_automation_scheduled",
+        ),
+        Index(
+            "ix_automation_runs_history",
+            "automation_id",
+            "scheduled_at",
+            "id",
+        ),
+        Index("ix_automation_runs_task", "task_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    automation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("automations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    scheduled_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    fired_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    result: Mapped[str] = mapped_column(String(16), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    goal_snapshot: Mapped[str] = mapped_column(
+        ChatContent, nullable=False
+    )
+    acceptance_criteria_snapshot: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    input_template_id_snapshot: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    overlap_resolved_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    resolved_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    resolution_note: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )

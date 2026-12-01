@@ -411,3 +411,175 @@ export async function fetchArtifactText(
   }
   return response.text();
 }
+
+export type AutomationType = "once" | "recurring";
+
+export type AutomationConfig = {
+  automation_id: string;
+  name: string;
+  goal: string;
+  acceptance_criteria: string;
+  input_template_id: string | null;
+  revision: number;
+  type: AutomationType;
+  timezone: string;
+  run_at: string | null;
+  cron: string | null;
+  enabled: boolean;
+  next_run_at: string | null;
+  overlap_policy: "skip";
+  created_at: string;
+  updated_at: string;
+};
+
+export type AutomationUpcoming = {
+  utc: string;
+  local: string;
+};
+
+export type AutomationTaskRef = {
+  task_id: string;
+  title: string;
+  status: TaskStatus;
+  stop_requested: boolean;
+  review_status: ReviewStatus;
+};
+
+export type AutomationRun = {
+  run_id: string;
+  automation_id: string;
+  scheduled_at: string;
+  fired_at: string;
+  result: "created" | "skipped";
+  task_id: string | null;
+  task: AutomationTaskRef | null;
+  reason: string | null;
+  revision: number;
+  goal: string;
+  acceptance_criteria: string;
+  input_template_id: string | null;
+  overlap_resolved_at: string | null;
+  resolved_by: string | null;
+  resolution_note: string | null;
+  can_resolve_overlap: boolean;
+};
+
+export type AutomationBlocking = {
+  automation_run_id: string;
+  task_id: string;
+  task_status: TaskStatus;
+  task_title: string;
+  reason: string;
+};
+
+export type AutomationDetail = {
+  automation: AutomationConfig;
+  upcoming: AutomationUpcoming[];
+  runs: AutomationRun[];
+  next_cursor: string | null;
+  blocking: AutomationBlocking | null;
+};
+
+export type AutomationDraftInput = {
+  name: string;
+  goal: string;
+  acceptance_criteria?: string | null;
+  input_template_id?: string | null;
+  type: AutomationType;
+  timezone: string;
+  run_at?: string | null;
+  cron?: string | null;
+};
+
+export async function listAutomations(): Promise<AutomationConfig[]> {
+  const data = await jsonRequest<{ automations: AutomationConfig[] }>(
+    "/api/v1/automations",
+  );
+  return data.automations;
+}
+
+export async function createAutomation(
+  input: AutomationDraftInput,
+): Promise<AutomationConfig> {
+  return jsonRequest("/api/v1/automations", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getAutomation(
+  automationId: string,
+): Promise<AutomationDetail> {
+  return jsonRequest(
+    `/api/v1/automations/${encodeURIComponent(automationId)}`,
+  );
+}
+
+export async function updateAutomation(
+  automationId: string,
+  input: AutomationDraftInput,
+): Promise<AutomationConfig> {
+  return jsonRequest(
+    `/api/v1/automations/${encodeURIComponent(automationId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function setAutomationEnabled(
+  automationId: string,
+  enabled: boolean,
+): Promise<AutomationConfig> {
+  return jsonRequest(
+    `/api/v1/automations/${encodeURIComponent(automationId)}/${
+      enabled ? "enable" : "disable"
+    }`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function previewAutomation(input: {
+  type: AutomationType;
+  timezone: string;
+  run_at?: string | null;
+  cron?: string | null;
+}): Promise<{ timezone: string; upcoming: AutomationUpcoming[] }> {
+  return jsonRequest("/api/v1/automations/preview", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listAutomationRuns(
+  automationId: string,
+  cursor?: string | null,
+  limit = 20,
+): Promise<{ runs: AutomationRun[]; next_cursor: string | null }> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor) {
+    query.set("cursor", cursor);
+  }
+  return jsonRequest(
+    `/api/v1/automations/${encodeURIComponent(
+      automationId,
+    )}/runs?${query}`,
+  );
+}
+
+export async function resolveAutomationOverlap(
+  automationId: string,
+  runId: string,
+  input: { confirmed_stopped: boolean; resolution_note: string },
+): Promise<AutomationRun> {
+  return jsonRequest(
+    `/api/v1/automations/${encodeURIComponent(
+      automationId,
+    )}/runs/${encodeURIComponent(runId)}/resolve-overlap`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}

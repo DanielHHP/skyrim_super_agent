@@ -2,10 +2,12 @@
 
 ## 总体状态
 
-第 05 节初始化、第 06 节 CLI Runtime、第 07 节 Chat 和第 08 节任务调度与
-Watchdog 已完成。Chat 已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
+第 05 节初始化、第 06 节 CLI Runtime、第 07 节 Chat、第 08 节任务调度与
+Watchdog，以及第 09 节 Automation 已完成。Chat 已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
 续聊、保存失败和重启中断恢复。Task 已接入持久化队列、唯一 Task Run、
 Scheduler/Worker/Watchdog、受控模板、事件、用量、交付文件和独立审阅。
+Automation 已接入一次性/五段 Cron、IANA 时区与 DST、服务端预览、启停、
+同事务创建普通 Task、触发历史、重叠跳过和人工中断核查。
 Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，并在显式
 加载受信任本机配置后完成一次真实模型冒烟。
 生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
@@ -54,6 +56,12 @@ Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协�
 | 完成 | Task API | 创建、列表、详情、事件游标、取消、模板、文件、下载和审阅 |
 | 完成 | Task 页面 | 创建预填、状态筛选、3 秒轮询、停止、过程、结果、文件、用量和审阅 |
 | 完成 | Task 自动化测试 | 后端 63 passed（1 Docker 项跳过），前端 9 passed |
+| 完成 | Automation 数据迁移 | Automation 配置、触发历史、计划点唯一约束和稳定索引 |
+| 完成 | Automation 时间规则 | 五段 Cron、列表/范围/步长、日期星期 OR、上海/UTC、DST 和五年边界 |
+| 完成 | Automation 触发事务 | TaskService 调用方事务入口；Task、历史、下一次时间同提交/回滚 |
+| 完成 | Automation 重叠与核查 | 最后一次实际 Task 检查、跳过历史、中断核查和幂等确认 |
+| 完成 | Automation API 与页面 | CRUD、预览、启停、分页历史、Task 跳转和真实页面 |
+| 完成 | Automation 自动化测试 | 时间规则、接口事务、三类写入失败回滚和前端交互 |
 
 ## 主要交付
 

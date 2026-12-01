@@ -93,6 +93,14 @@ class Settings(BaseSettings):
     task_final_save_retry_seconds: float = 1
     task_shutdown_timeout_seconds: float = 10
 
+    automation_scheduler_enabled: bool = True
+    automation_scheduler_scan_seconds: float = 30
+    automation_scheduler_batch_size: int = 100
+    automation_max_name_chars: int = 200
+    automation_max_goal_bytes: int = 32 * 1024
+    automation_max_acceptance_bytes: int = 32 * 1024
+    automation_runs_page_size: int = 20
+
     def database_url(self) -> URL:
         return URL.create(
             "mysql+pymysql",

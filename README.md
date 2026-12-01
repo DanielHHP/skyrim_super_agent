@@ -1,12 +1,14 @@
 # SuperAgent Python
 
 SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路、第
-06 节插件化 CLI Runtime、第 07 节 Chat 和第 08 节任务调度与 Watchdog：
+06 节插件化 CLI Runtime、第 07 节 Chat、第 08 节任务调度与 Watchdog，
+以及第 09 节 Automation：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
 Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
+Automation 控制面 -> Scheduler -> 同一事务创建 queued Task
 ```
 
 工作台已提供真实会话创建、消息保存、流式回复、停止和刷新历史。会话、消息、
@@ -18,6 +20,11 @@ Runtime，SSE 只消费单独的有界展示队列。Mock 输出是测试数据�
 Task、唯一的 Task Run、事件、用量和文件清单保存在 MySQL；默认最大并发为 2，
 Watchdog 检查无输出和总超时。任务和 Chat 都由单后端进程监管，账号、多机
 Worker、自动重试、旧 CLI 资源跨重启恢复和跨任务成果目录仍不属于当前范围。
+
+Automation 页提供一次性/五段 Cron、IANA 时区、服务端时间预览、创建编辑、
+启停、触发历史和中断核查。到点后由独立 Automation Scheduler 在短事务中创建
+普通 `queued` Task、写触发历史和推进下一次时间；它不直接启动 CLI，也不新增
+Worker 或任务队列。
 
 ## 技术栈
 
@@ -102,7 +109,10 @@ npm run build
 Chat 并发占用、SSE 事件顺序、Local 续聊，以及 Task 的稳定排队、唯一领取、
 并发上限、排队/运行取消、Watchdog、最终保存失败阻塞、重启中断、事件分页、
 文件登记/下载和独立审阅。Runtime 测试继续覆盖协议分片、成功/失败、取消/超时、
-有界输出、工作区校验和 Local/Docker 清理契约。
+有界输出、工作区校验和 Local/Docker 清理契约。Automation 测试覆盖版本与
+启停、五段 Cron、日期/星期 OR、上海与 UTC、DST 跳时/回拨、一次性偏移、
+漏触发合并、重叠跳过、中断核查、分页、身份隔离及 Task/历史/下一次时间三类
+写入失败回滚。
 
 ## Docker Compose
 
@@ -127,6 +137,9 @@ docker compose logs -f backend
 ```bash
 docker compose build --build-arg PYPI_INDEX_URL=https://pypi.org/simple backend
 ```
+
+当前仓库不拉取 GHCR 镜像；后续如引入，使用南京大学镜像入口
+`https://ghcr.nju.edu.cn`，并继续保持固定版本标签。
 
 停止服务但保留数据：
 
@@ -318,6 +331,59 @@ Local 残留进程需要部署者按运行记录中的受控资源信息检查�
 | `TASK_FINAL_SAVE_RETRY_SECONDS` | `1` | 最终写入重试基准间隔 |
 | `TASK_SHUTDOWN_TIMEOUT_SECONDS` | `10` | 正常关闭等待确认的期限 |
 
+## Automation（第 09 节）
+
+### 使用方式
+
+迁移到 `0004` 并启动前后端后，从“Automation”页创建计划。一次性计划提交带
+UTC 偏移的 ISO 8601 时间；循环计划只接受五段 Cron，并按所选 IANA 时区解释。
+保存前页面会调用服务端预览接口，展示最多 3 个当地时间和 UTC 计划点。
+
+默认 Scheduler 每 30 秒扫描，启动后立即扫描一次。一次扫描固定当前 UTC 时刻；
+每个到期项使用独立短事务锁定配置，检查该计划点是否已处理，再按最后一次
+`created` 触发记录检查旧 Task。可触发时调用 TaskService 的调用方事务入口添加
+普通 `queued` Task，并同时写触发历史和推进 `next_run_at`。提交后才唤醒 Task
+Scheduler；Automation 不直接提交 Runtime。
+
+### 时间与重叠
+
+- `once` 创建或重新设时间时必须严格晚于当前时刻，并核对 UTC 偏移符合该时区；
+  不存在的当地时间和错误偏移返回 `422`。
+- `recurring` 支持数值、`*`、列表、范围和步长；周日为 `0` 或 `7`。日期和
+  星期都受限时使用 OR。五年内没有下一次有效计划点则拒绝保存。
+- 夏令时跳过的当地分钟不触发；回拨时同一当地分钟出现两次时，会形成两个
+  不同 UTC 计划点并分别处理。
+- 停机错过多个计划点时只处理保存的最早一次；下一次从扫描当前时刻严格向后
+  计算，不逐一补齐。
+- 重叠策略固定为 `skip`。最后实际创建的 Task 处于 `queued/running`，或
+  `interrupted` 且对应 `created` 触发记录尚未核查解除时，本次只写 `skipped`
+  历史，不创建 Task。
+- 编辑、停用和历史 Task 解耦。已创建 Task 不会因后续编辑或停用被取消/修改。
+
+### 中断核查
+
+普通运行中的 Task 只能去 Task 页停止。`interrupted` 且旧 `created` 触发记录
+未解除时，计划所有者可在 Automation 详情勾选确认并填写 1～2000 字说明。服务端
+只记录责任确认，不会在事务里探测远程进程；若仍能看到活动 Task/Run 会返回
+`409`。重复提交返回第一次确认人、时间和说明，不覆盖历史，也不修改 Task、
+`next_run_at` 或补跑 `skipped`。
+
+### Automation 配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `AUTOMATION_SCHEDULER_ENABLED` | `true` | 当前进程是否启动扫描器 |
+| `AUTOMATION_SCHEDULER_SCAN_SECONDS` | `30` | 扫描间隔 |
+| `AUTOMATION_SCHEDULER_BATCH_SIZE` | `100` | 单次扫描最多领取的到期配置数 |
+| `AUTOMATION_MAX_NAME_CHARS` | `200` | 名称字符上限 |
+| `AUTOMATION_MAX_GOAL_BYTES` | `32768` | 目标 UTF-8 上限 |
+| `AUTOMATION_MAX_ACCEPTANCE_BYTES` | `32768` | 验收要求 UTF-8 上限 |
+| `AUTOMATION_RUNS_PAGE_SIZE` | `20` | 详情页最近触发记录数 |
+
+Automation 仍是单后端实例、单进程语义。数据库唯一约束保证同一
+`(automation_id, scheduled_at)` 只处理一次，但不承诺多实例、跨机器接管、
+外部通知或 API/Webhook 触发。定时规则不代表获得了真实企业数据权限。
+
 ## CLI Runtime（第 06 节）
 
 运行层入口是 `app.runtime.RuntimeManager`，支持提交、单一消费者事件流、
@@ -415,6 +481,13 @@ Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表�
 - `GET /api/v1/tasks/{id}/artifacts`：列出真实交付文件元数据。
 - `GET /api/v1/tasks/{id}/artifacts/{artifact_id}/content`：受控预览或下载。
 - `POST /api/v1/tasks/{id}/review`：提交 `accepted` 或 `changes_requested`。
+- `POST /api/v1/automations`、`GET /api/v1/automations`：创建和列出计划。
+- `GET/PUT /api/v1/automations/{id}`：详情或完整编辑。
+- `POST /api/v1/automations/preview`：只校验时间规则并返回最多 3 个计划点。
+- `POST /api/v1/automations/{id}/enable|disable`：启停，重复操作保持现状。
+- `GET /api/v1/automations/{id}/runs`：稳定游标分页读取触发历史。
+- `POST /api/v1/automations/{id}/runs/{run_id}/resolve-overlap`：人工核查并
+  解除特定中断触发记录的阻塞。
 - 每个请求由服务端生成 `request_id`，同时写入响应 JSON、`X-Request-ID` 响应头和 JSON 日志。
 - 空白或超长消息为 `422`；会话不存在为安全的 `404`；运行占用或阻塞为
   `409`。Task 的非法参数/游标为 `422`，不存在或无权访问为安全 `404`，

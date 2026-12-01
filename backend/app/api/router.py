@@ -1,8 +1,9 @@
 from fastapi import APIRouter
 
-from app.api import chat, health, tasks
+from app.api import automations, chat, health, tasks
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
 api_router.include_router(chat.router)
 api_router.include_router(tasks.router)
+api_router.include_router(automations.router)

@@ -33,6 +33,14 @@ Task 事务 -> queued -> Scheduler 领取 -> 唯一 Task Run
                                       -> Watchdog（提醒 / 超时）
 ```
 
+第 09 节增加 Automation 控制面：
+
+```text
+Automation CRUD -> MySQL 配置/历史
+Automation Scheduler -> 到期短事务 -> 调用方事务内创建 queued Task
+                                   -> 写 Automation Run + 推进 next_run_at -> 唤醒 Task Scheduler
+```
+
 这里的后台仍是当前 FastAPI 单进程内任务，不是持久任务队列。服务重启只将遗留
 运行安全标记为中断，不重新执行 CLI。账号、多机 Worker、自动重试和旧 CLI
 资源跨重启恢复仍不属于当前实现，不创建占位成功接口，也不展示伪造数据。
@@ -66,14 +74,21 @@ Task 事务 -> queued -> Scheduler 领取 -> 唯一 Task Run
 - `backend/app/tasks/artifacts.py`：受控模板复制、结果目录扫描、路径复核。
 - `backend/app/tasks/templates.py`：服务端输入模板注册表。
 - `backend/app/api/tasks.py`：创建、列表、详情、事件、取消、文件与审阅接口。
+- `backend/app/automation/schedule.py`：五段 Cron、IANA 时区、DST 和一次性
+  时间校验。
+- `backend/app/automation/service.py`：Automation CRUD、扫描、同事务入队、
+  重叠判断、分页历史和中断核查。
+- `backend/app/api/automations.py`：Automation 配置、预览、启停、历史和核查接口。
 - `backend/templates/`：研发和内容两套无敏感数据输入样例。
 
 SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready` 是同步路由，FastAPI 在线程池中执行阻塞查询。引擎统一设置 3 秒连接、读取和写入超时。
 
 ### 前端
 
-- `frontend/src/App.tsx`：工作台、任务、工作成果、管理四个页面及壳层导航。
+- `frontend/src/App.tsx`：工作台、任务、Automation、工作成果、管理页面及壳层导航。
 - `frontend/src/TasksPage.tsx`：真实任务列表、创建、详情、轮询、文件与审阅。
+- `frontend/src/AutomationsPage.tsx`：计划列表、创建/编辑、服务端预览、启停、
+  触发历史和中断核查。
 - `frontend/src/ServiceStatus.tsx`：首屏检查一次就绪状态，支持失败后手动重试。
 - `frontend/src/api.ts`：使用相对 `/api` 路径的 Chat 与健康请求。
 - `frontend/src/ChatWorkbench.tsx`：真实会话、消息、发送和停止工作台。
@@ -215,6 +230,8 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 - 历史消息只来自 MySQL；Mock 输出和用量明确标记为测试数据。
 - 流式输出按纯文本安全渲染，不执行 HTML、脚本或不可信 Markdown HTML。
 - 任务：真实创建、稳定队列、轮询详情、停止、事件、交付物、用量和人工审阅。
+- Automation：真实计划配置、一次性/五段 Cron、时区与 DST 预览、历史 Task
+  跳转、重叠跳过和人工中断核查；`created` 只表示入队。
 - 工作成果：空状态，不使用 Demo 文件填充。
 - 管理：用户、Agent、模型、用量职责卡片，明确尚未登录且不读取企业数据。
 
@@ -227,8 +244,8 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
   不尝试恢复旧 CLI 进程。
 - 多实例和远程 Worker 需要把内存句柄替换为持久化任务与受控 Worker 协议，
   当前单进程语义不能直接外推为集群语义。
-- 当前已有 `system_metadata`、Chat 五张业务表和 Task 五张业务表；新业务数据
-  继续在对应领域设计。
+- 当前已有 `system_metadata`、Chat 五张业务表、Task 五张业务表和 Automation
+  两张业务表；新业务数据继续在对应领域设计。
 - LiteLLM 类模型网关仅作为后续候选架构，需先以独立 PoC 验证 Codex 协议兼容、
   密钥边界、流式/取消、费用和故障切换；当前不引入该依赖。
 
@@ -257,6 +274,22 @@ Watchdog 每 30 秒检查 Worker 内存运行信息。活动时间只由新的 R
 服务启动先将遗留 `running/stopping` Task 和 Run 保守标记为
 `interrupted/service_interrupted`，保留结果、用量和文件记录，不重新提交 CLI。
 清理未确认、最终状态无法保存或句柄丢失都不会被展示为安全取消或成功。
+
+## Automation 调度（第 09 节）
+
+Automation 与 Task Scheduler 分离。Automation 只负责到点决定“创建或跳过”，
+并调用 TaskService 的调用方事务入口写 `queued` Task；Task Scheduler 仍是唯一
+领取执行者。扫描器启动后立即运行，默认每 30 秒运行，单次固定当前 UTC 时刻。
+
+每个到期项在独立事务中锁定计划行，把旧 `next_run_at` 作为 `scheduled_at`。
+计划点唯一约束防止重复；重叠判断只看最后一次 `result=created` 的历史任务，
+不会被后续 `skipped` 空 Task 引用误导。`queued/running` 或未核查解除的
+`interrupted` 会写 `skipped`。可创建时，Task、Automation Run 和下一次时间
+同事务提交；任一步失败全部回滚，下一轮重试原计划点。
+
+循环计划按 UTC 分钟时间线映射到当地 Cron 字段：不存在的 DST 当地时间跳过，
+回拨重复的当地时间可映射为两个 UTC 计划点。停机期间只处理最早一次未处理
+计划，随后从扫描当前时刻向后计算下一次。
 
 交付文件只从工作区 `results/` 登记普通文件，数据库保存受控相对路径。下载时
 重新验证任务归属、相对路径、普通文件类型、大小和可读性；HTML 使用附件

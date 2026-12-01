@@ -267,6 +267,14 @@ class ArtifactContent:
     attachment: bool
 
 
+@dataclass(frozen=True)
+class PreparedTask:
+    title: str
+    goal: str
+    acceptance_criteria: str
+    template: InputTemplate | None
+
+
 class TaskService:
     """Owns scheduling, the only Runtime readers, persistence and Watchdog."""
 
@@ -433,52 +441,18 @@ class TaskService:
         parent_task_id: str | None,
     ) -> dict[str, Any]:
         await self.ensure_recovered()
-        normalized_goal = goal.strip()
-        normalized_acceptance = (acceptance_criteria or "").strip()
-        if not normalized_goal:
-            raise TaskServiceError(
-                422, "INVALID_GOAL", "goal must not be blank"
-            )
-        if len(normalized_goal.encode("utf-8")) > (
-            self.settings.task_max_goal_bytes
-        ):
-            raise TaskServiceError(
-                422, "GOAL_TOO_LONG", "goal exceeds the configured limit"
-            )
-        if len(normalized_acceptance.encode("utf-8")) > (
-            self.settings.task_max_acceptance_bytes
-        ):
-            raise TaskServiceError(
-                422,
-                "ACCEPTANCE_CRITERIA_TOO_LONG",
-                "acceptance criteria exceeds the configured limit",
-            )
-        normalized_title = (title or "").strip()
-        if not normalized_title:
-            normalized_title = self._title_from_goal(normalized_goal)
-        if len(normalized_title) > self.settings.task_max_title_chars:
-            raise TaskServiceError(
-                422, "TITLE_TOO_LONG", "title exceeds the configured limit"
-            )
-
-        template: InputTemplate | None = None
-        if input_template_id:
-            try:
-                template = self.templates.get(input_template_id)
-            except KeyError as exc:
-                raise TaskServiceError(
-                    404,
-                    "INPUT_TEMPLATE_NOT_FOUND",
-                    "input template not found",
-                ) from exc
+        prepared = await asyncio.to_thread(
+            self.prepare_task_creation,
+            title=title,
+            goal=goal,
+            acceptance_criteria=acceptance_criteria,
+            input_template_id=input_template_id,
+        )
 
         task_id = await asyncio.to_thread(
             self._create_task_sync,
-            normalized_title,
-            normalized_goal,
-            normalized_acceptance,
+            prepared,
             source_session_id,
-            template,
             parent_task_id,
         )
         self.notify()
@@ -577,6 +551,81 @@ class TaskService:
         first_line = goal.splitlines()[0].strip()
         return (first_line or "未命名任务")[: min(80, self.settings.task_max_title_chars)]
 
+    def prepare_task_creation(
+        self,
+        *,
+        title: str | None,
+        goal: str,
+        acceptance_criteria: str | None,
+        input_template_id: str | None,
+    ) -> PreparedTask:
+        normalized_goal = goal.strip()
+        normalized_acceptance = (acceptance_criteria or "").strip()
+        if not normalized_goal:
+            raise TaskServiceError(
+                422, "INVALID_GOAL", "goal must not be blank"
+            )
+        if len(normalized_goal.encode("utf-8")) > (
+            self.settings.task_max_goal_bytes
+        ):
+            raise TaskServiceError(
+                422, "GOAL_TOO_LONG", "goal exceeds the configured limit"
+            )
+        if len(normalized_acceptance.encode("utf-8")) > (
+            self.settings.task_max_acceptance_bytes
+        ):
+            raise TaskServiceError(
+                422,
+                "ACCEPTANCE_CRITERIA_TOO_LONG",
+                "acceptance criteria exceeds the configured limit",
+            )
+        normalized_title = (title or "").strip()
+        if not normalized_title:
+            normalized_title = self._title_from_goal(normalized_goal)
+        if len(normalized_title) > self.settings.task_max_title_chars:
+            raise TaskServiceError(
+                422, "TITLE_TOO_LONG", "title exceeds the configured limit"
+            )
+
+        template: InputTemplate | None = None
+        if input_template_id:
+            try:
+                template = self.templates.get(input_template_id)
+            except KeyError as exc:
+                raise TaskServiceError(
+                    404,
+                    "INPUT_TEMPLATE_NOT_FOUND",
+                    "input template not found",
+                ) from exc
+        return PreparedTask(
+            title=normalized_title,
+            goal=normalized_goal,
+            acceptance_criteria=normalized_acceptance,
+            template=template,
+        )
+
+    def create_queued_task_in_session(
+        self,
+        database: Any,
+        *,
+        title: str | None,
+        goal: str,
+        acceptance_criteria: str | None,
+        input_template_id: str | None,
+    ) -> str:
+        """Validate and add a queued Task without owning the transaction."""
+        prepared = self.prepare_task_creation(
+            title=title,
+            goal=goal,
+            acceptance_criteria=acceptance_criteria,
+            input_template_id=input_template_id,
+        )
+        return self._insert_task_record(database, prepared)
+
+    def has_active_task(self, task_id: str) -> bool:
+        tracker = self._active.get(task_id)
+        return tracker is not None and not tracker.finalizing
+
     def _config_snapshot(
         self, template: InputTemplate | None
     ) -> dict[str, Any]:
@@ -602,16 +651,10 @@ class TaskService:
 
     def _create_task_sync(
         self,
-        title: str,
-        goal: str,
-        acceptance: str,
+        prepared: PreparedTask,
         source_session_id: str | None,
-        template: InputTemplate | None,
         parent_task_id: str | None,
     ) -> str:
-        task_id = str(uuid.uuid4())
-        now = _utc_naive()
-        config = self._config_snapshot(template)
         with self.session_factory.begin() as database:
             if source_session_id:
                 session = database.scalar(
@@ -646,29 +689,48 @@ class TaskService:
                         "PARENT_TASK_NOT_FINISHED",
                         "parent task execution and cleanup must finish first",
                     )
-            database.add(
-                TaskRecord(
-                    id=task_id,
-                    owner_identity=self.identity,
-                    title=title,
-                    goal=goal,
-                    acceptance_criteria=acceptance,
-                    source_session_id=source_session_id,
-                    input_template_id=template.id if template else None,
-                    parent_task_id=parent_task_id,
-                    status="queued",
-                    stop_requested=False,
-                    review_status="pending",
-                    reviewer=None,
-                    reviewed_at=None,
-                    review_comment=None,
-                    config_snapshot=config,
-                    resource_cleanup_confirmed=None,
-                    block_reason=None,
-                    created_at=now,
-                    updated_at=now,
-                )
+            return self._insert_task_record(
+                database,
+                prepared,
+                source_session_id=source_session_id,
+                parent_task_id=parent_task_id,
             )
+
+    def _insert_task_record(
+        self,
+        database: Any,
+        prepared: PreparedTask,
+        *,
+        source_session_id: str | None = None,
+        parent_task_id: str | None = None,
+    ) -> str:
+        task_id = str(uuid.uuid4())
+        now = _utc_naive()
+        database.add(
+            TaskRecord(
+                id=task_id,
+                owner_identity=self.identity,
+                title=prepared.title,
+                goal=prepared.goal,
+                acceptance_criteria=prepared.acceptance_criteria,
+                source_session_id=source_session_id,
+                input_template_id=(
+                    prepared.template.id if prepared.template else None
+                ),
+                parent_task_id=parent_task_id,
+                status="queued",
+                stop_requested=False,
+                review_status="pending",
+                reviewer=None,
+                reviewed_at=None,
+                review_comment=None,
+                config_snapshot=self._config_snapshot(prepared.template),
+                resource_cleanup_confirmed=None,
+                block_reason=None,
+                created_at=now,
+                updated_at=now,
+            )
+        )
         return task_id
 
     def _load_task_sync(self, task_id: str) -> dict[str, Any]:

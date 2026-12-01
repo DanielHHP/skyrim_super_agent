@@ -5,12 +5,14 @@
 SuperAgent 是面向企业员工的 AI 协作工作系统，不是个人聊天助手。产品把员工提出的目标、Agent 的执行过程、交付物和人工审阅组织为可追踪、可复用的企业工作资产。
 
 当前仓库完成课程第 05 节“控制面初始化”、第 06 节“插件化运行时”、第
-07 节“Chat”和第 08 节“任务调度与 Watchdog”，落地以下链路：
+07 节“Chat”、第 08 节“任务调度与 Watchdog”和第 09 节
+“Automation”，落地以下链路：
 
 ```text
 浏览器 -> React/Vite 或 Nginx -> FastAPI -> MySQL
 Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
+Automation 控制面 -> Scheduler -> 同事务创建 queued Task -> Task Scheduler
 ```
 
 已完成 FastAPI 应用入口、统一配置、结构化日志、请求标识、统一响应与错误结构、MySQL 连接、Alembic 首条迁移、存活/就绪检查，以及可切换的页面外壳和真实服务状态展示。
@@ -21,6 +23,9 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 第 08 节实现 MySQL Task/Task Run/Event/Usage/Artifact、稳定排队与唯一领取、
 单进程 Scheduler、Worker、Watchdog、取消/超时、受控模板、文件登记和人工
 审阅，以及真实任务列表、创建和详情页面。
+第 09 节实现 MySQL Automation/Automation Run、一次性与五段 Cron、IANA
+时区与 DST、服务端时间预览、创建编辑启停、触发历史、重叠跳过和中断核查，
+以及真实 Automation 列表、创建/编辑和详情页面。
 
 当前明确不包含：账号与授权、跨任务工作成果目录、模型 API 适配器、持久任务
 队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、工具连接和管理数据。
@@ -47,6 +52,7 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 backend/
   app/api/          HTTP 路由、响应与错误处理
   app/chat/         Chat 事务、后台监管、展示队列与 SSE 契约
+  app/automation/   Automation 时间规则、扫描、事务入队、历史与重叠核查
   app/core/         配置、日志、请求上下文
   app/db/           SQLAlchemy 引擎、会话与模型
   app/runtime/      运行契约、适配器、Local/Docker 环境、Mock 与演示
@@ -98,6 +104,7 @@ materials/          用户提供的外部只读输入
 - 后端 `Dockerfile` 保留 `PYPI_INDEX_URL` 构建参数，供公司内部源或特殊网络环境覆盖；覆盖源不改变 `uv.lock` 中的依赖版本。
 - 前端继续使用 npm 和已提交的 `package-lock.json`；后端继续使用 `uv` 和已提交的 `uv.lock`。
 - 后续新增或更新容器镜像时沿用 AWS Public ECR 默认源和精确版本标签，不使用浮动的 `latest` 标签。
+- 如后续引入 GHCR 镜像，使用南京大学镜像入口 `https://ghcr.nju.edu.cn` 加速拉取；不得因此改写锁定版本或使用浮动标签。
 - 如需把镜像源改为 Docker Hub、GHCR、公司内部仓库或其他 PyPI 源，应先更新本决策和相关部署文档，再修改配置。
 
 ## 常用命令

@@ -41,6 +41,9 @@ function defaultFetch(input: RequestInfo | URL): Promise<Response> {
   if (path.endsWith("/tasks")) {
     return Promise.resolve(jsonResponse({ tasks: [] }));
   }
+  if (path.endsWith("/automations")) {
+    return Promise.resolve(jsonResponse({ automations: [] }));
+  }
   if (path.endsWith("/input-templates")) {
     return Promise.resolve(jsonResponse({ templates: [] }));
   }
@@ -60,6 +63,12 @@ describe("application shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "任务" }));
     expect(screen.getByRole("heading", { name: "任务" })).toBeVisible();
     expect(await screen.findByText("暂无任务")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Automation" }));
+    expect(
+      screen.getByRole("heading", { name: "定时工作" }),
+    ).toBeVisible();
+    expect(await screen.findByText("暂无 Automation")).toBeVisible();
 
     fireEvent.click(
       screen.getByRole("button", { name: "工作成果" }),

@@ -1,6 +1,70 @@
 # 验收报告
 
-验收日期：2026-11-28
+验收日期：2026-12-01（第 09 节）；历史记录保留原验收日期
+
+## 第 09 节：Automation、时区与定时入队
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端依赖锁 | `uv lock --check && uv sync --frozen` | 通过，新增 `tzdata 2026.6` |
+| Python 编译 | `python -m compileall -q app tests migrations` | 通过 |
+| 主库迁移 | `.venv/bin/alembic upgrade head` | 到 `0004 (head)` |
+| Alembic 一致性 | `.venv/bin/alembic check` | `No new upgrade operations detected.` |
+| 后端完整测试 | `.venv/bin/python -m pytest -q` | 90 passed，1 个可选 Docker Runtime 项跳过 |
+| 前端测试 | `npm test` | 12 passed |
+| 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过；默认阿里云 PyPI，镜像含 `tzdata 2026.6` |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+
+自动化覆盖：
+
+- 五段 Cron 的数值、列表、范围、步长、周日 `0/7`、日期/星期 OR 和五年边界；
+- 上海 09:00 转 UTC、纽约 DST 跳过 `02:30`、回拨时 `01:30` 形成两个 UTC
+  计划点；
+- 一次性时间必须严格未来，错误偏移、DST 不存在时间和无偏移输入返回 `422`；
+- 创建默认启用、版本递增、重复启停不改版本/日程、仅改内容保留已到期计划点；
+- 漏触发只处理一次；Task、触发历史或下一次时间三类写入分别失败时全部回滚；
+- 成功触发只创建普通 `queued` Task，并继续由原 Task Scheduler 通过 Mock
+  执行到 `succeeded`，用量保持 `mock_test_data`；
+- 最近实际 Task 为 `queued/running` 或未核查 `interrupted` 时写 `skipped`，
+  后续 `skipped` 空 Task 引用不覆盖旧任务；
+- 中断核查拒绝普通运行、错误记录和缺少确认/说明；成功解除后不改旧 Task，
+  重复请求不覆盖第一次确认人、时间或说明；
+- 触发历史按计划时间和 ID 稳定分页，非法游标 `422`，其他服务端身份不可见；
+- 模板触发时失效整笔回滚，恢复后同一计划点可重新入队。
+
+前端覆盖真实列表、创建前服务端预览、创建请求字段、详情历史 Task 跳转，以及
+中断核查必须勾选确认并填写说明。页面只使用相对 `/api`，所有业务文本按 React
+纯文本渲染。
+
+### Compose / Nginx 冒烟
+
+使用 `superagent_test`、1 秒 Automation/Task 扫描间隔启动刚构建的
+backend/frontend 镜像，通过 Nginx `http://127.0.0.1:8080` 创建一项约 6 秒后
+到点的一次性计划：
+
+| 检查 | 结果 |
+| --- | --- |
+| Automation ID | `827957fe-2f7c-48f6-86de-f9c71fd9462c` |
+| 计划时间 | `2026-12-01T15:10:24.652002Z` |
+| 响应标识 | JSON 与 `X-Request-ID` 一致 |
+| 触发结果 | `created`，未直接调用 CLI |
+| Task ID | `ea863ae1-6d40-4954-96cd-3ac582458cdd` |
+| Task 最终状态 | `succeeded`；由原 Task Scheduler 和 Mock 执行 |
+| 一次性收尾 | Automation 自动停用，`next_run_at=null` |
+
+### 验证边界
+
+- Automation 仍是单后端实例、单进程扫描；数据库唯一约束防止同一计划点重复，
+  但不承诺多实例、跨机器接管、外部通知、立即执行、删除或 Webhook/API 触发。
+- 时区使用 Python/IANA 固定数据；服务器时间依赖可注入服务时钟，本地页面测试
+  不等同于等待真实未来时间。没有用调整系统时钟做人工演示。
+- 本轮未用真实 Codex 或企业数据源验收 Automation。Mock Task 成功不代表真实
+  模型、数据权限或业务验收。
+- 中断核查是所有者责任确认，不是自动进程/容器清理证明。
 
 ## 第 08 节：任务调度、Watchdog 与人工审阅
 
