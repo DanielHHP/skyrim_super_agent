@@ -258,6 +258,7 @@ class TaskRecord(Base):
         Index("ix_tasks_owner_created", "owner_identity", "created_at", "id"),
         Index("ix_tasks_status_created", "status", "created_at", "id"),
         Index("ix_tasks_source_session", "source_session_id"),
+        Index("ix_tasks_source_draft", "source_draft_id"),
         Index("ix_tasks_parent", "parent_task_id"),
     )
 
@@ -274,6 +275,9 @@ class TaskRecord(Base):
         String(36),
         ForeignKey("chat_sessions.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    source_draft_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
     )
     input_template_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True
@@ -644,4 +648,210 @@ class AutomationRunRecord(Base):
     )
     resolution_note: Mapped[str | None] = mapped_column(
         Text, nullable=True
+    )
+
+
+class TaskDraftRecord(Base):
+    __tablename__ = "task_drafts"
+    __table_args__ = (
+        UniqueConstraint("task_id", name="uq_task_drafts_task_id"),
+        Index(
+            "ix_task_drafts_session_created",
+            "session_id",
+            "created_at",
+            "id",
+        ),
+        Index("ix_task_drafts_source_run", "source_chat_run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_chat_run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    consuming_chat_run_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("chat_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    goal: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    acceptance_criteria: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    input_template_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending"
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    confirmed_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class McpGrantRecord(Base):
+    __tablename__ = "mcp_grants"
+    __table_args__ = (
+        UniqueConstraint(
+            "token_digest", name="uq_mcp_grants_token_digest"
+        ),
+        Index("ix_mcp_grants_run", "chat_run_id"),
+        Index("ix_mcp_grants_expiry", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    token_digest: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chat_run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    draft_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("task_drafts.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    allowed_tools: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class McpAuditRecord(Base):
+    __tablename__ = "mcp_audit_events"
+    __table_args__ = (
+        Index(
+            "ix_mcp_audit_run_called",
+            "chat_run_id",
+            "called_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    grant_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("mcp_grants.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    session_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    chat_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    tool_name: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    result_category: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    draft_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    called_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class SkillRecord(Base):
+    __tablename__ = "skills"
+    __table_args__ = (
+        Index(
+            "ix_skills_owner_updated",
+            "owner_identity",
+            "updated_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(
+        String(1000), nullable=False, default=""
+    )
+    content: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    deleted_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )

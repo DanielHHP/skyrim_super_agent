@@ -1,8 +1,12 @@
 import os
+import socket
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
@@ -29,16 +33,64 @@ def reset_caches() -> None:
     get_settings.cache_clear()
 
 
+class _ForwardMCP:
+    def __init__(self, target: object) -> None:
+        self.target = target
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            scope = {
+                **scope,
+                "path": "/",
+                "raw_path": b"/",
+                "root_path": "",
+            }
+        await self.target(scope, receive, send)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 @pytest.fixture
-def client():
+def client(monkeypatch):
     from app.main import create_app
 
+    port = _free_port()
+    monkeypatch.setenv(
+        "MCP_SERVER_URL", f"http://127.0.0.1:{port}/mcp"
+    )
     reset_caches()
     with TestClient(
         create_app(),
         raise_server_exceptions=False,
     ) as test_client:
-        yield test_client
+        server = uvicorn.Server(
+            uvicorn.Config(
+                _ForwardMCP(test_client.app.state.mcp_http_app),
+                host="127.0.0.1",
+                port=port,
+                lifespan="off",
+                log_level="critical",
+            )
+        )
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.02)
+        if not server.started:
+            server.should_exit = True
+            raise RuntimeError("test MCP endpoint did not start")
+        test_client.app.state.mcp_test_port = port
+        try:
+            yield test_client
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
     try:
         get_engine().dispose()
     finally:

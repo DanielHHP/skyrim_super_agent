@@ -89,6 +89,26 @@ export type StopResult = {
   status: string;
 };
 
+export type TaskDraftStatus =
+  | "pending"
+  | "confirmed"
+  | "consumed"
+  | "cancelled"
+  | "expired";
+
+export type TaskDraft = {
+  draft_id: string;
+  title: string;
+  goal: string;
+  acceptance_criteria: string;
+  input_template_id: string | null;
+  status: TaskDraftStatus;
+  expires_at: string;
+  task_id: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+};
+
 export type ChatStreamEvent = {
   type:
     | "accepted"
@@ -208,6 +228,129 @@ export async function stopChatRun(
   );
 }
 
+export async function listTaskDrafts(
+  sessionId: string,
+): Promise<TaskDraft[]> {
+  const data = await jsonRequest<{ drafts: TaskDraft[] }>(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/task-drafts`,
+  );
+  return data.drafts;
+}
+
+export async function confirmTaskDraft(
+  sessionId: string,
+  draftId: string,
+): Promise<TaskDraft> {
+  return jsonRequest(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/task-drafts/${encodeURIComponent(draftId)}/confirm`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function cancelTaskDraft(
+  sessionId: string,
+  draftId: string,
+): Promise<TaskDraft> {
+  return jsonRequest(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/task-drafts/${encodeURIComponent(draftId)}/cancel`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function continueTaskDraft(
+  sessionId: string,
+  draftId: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const response = await fetch(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/task-drafts/${encodeURIComponent(draftId)}/continue`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal,
+    },
+  );
+  if (response.ok) {
+    return response;
+  }
+  let body: Partial<Envelope<unknown>> | null = null;
+  try {
+    body = (await response.json()) as Partial<Envelope<unknown>>;
+  } catch {
+    // Keep a stable message for proxy failures.
+  }
+  throw new ApiError(
+    body?.message || `继续运行失败（HTTP ${response.status}）`,
+    body?.code || "REQUEST_FAILED",
+    response.status,
+  );
+}
+
+export type SkillSummary = {
+  skill_id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SkillDetail = SkillSummary & {
+  content: string;
+};
+
+export type SkillInput = {
+  name: string;
+  description: string;
+  content: string;
+};
+
+export async function listSkills(): Promise<SkillSummary[]> {
+  const data = await jsonRequest<{ skills: SkillSummary[] }>(
+    "/api/v1/skills",
+  );
+  return data.skills;
+}
+
+export async function getSkill(skillId: string): Promise<SkillDetail> {
+  return jsonRequest(`/api/v1/skills/${encodeURIComponent(skillId)}`);
+}
+
+export async function createSkill(
+  input: SkillInput,
+): Promise<SkillDetail> {
+  return jsonRequest("/api/v1/skills", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateSkill(
+  skillId: string,
+  input: SkillInput,
+): Promise<SkillDetail> {
+  return jsonRequest(`/api/v1/skills/${encodeURIComponent(skillId)}`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteSkill(
+  skillId: string,
+): Promise<{ skill_id: string; deleted: boolean; deleted_at: string }> {
+  return jsonRequest(`/api/v1/skills/${encodeURIComponent(skillId)}`, {
+    method: "DELETE",
+  });
+}
+
 export type TaskStatus =
   | "queued"
   | "running"
@@ -272,6 +415,7 @@ export type TaskDetail = TaskSummary & {
   goal: string;
   acceptance_criteria: string;
   source_session_id: string | null;
+  source_draft_id: string | null;
   input_template_id: string | null;
   parent_task_id: string | null;
   reviewer: string | null;

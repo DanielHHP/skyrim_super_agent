@@ -5,14 +5,15 @@
 SuperAgent 是面向企业员工的 AI 协作工作系统，不是个人聊天助手。产品把员工提出的目标、Agent 的执行过程、交付物和人工审阅组织为可追踪、可复用的企业工作资产。
 
 当前仓库完成课程第 05 节“控制面初始化”、第 06 节“插件化运行时”、第
-07 节“Chat”、第 08 节“任务调度与 Watchdog”和第 09 节
-“Automation”，落地以下链路：
+07 节“Chat”、第 08 节“任务调度与 Watchdog”、第 09 节
+“Automation”和第 10 节“MCP 与 Skill”，落地以下链路：
 
 ```text
 浏览器 -> React/Vite 或 Nginx -> FastAPI -> MySQL
 Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
 Automation 控制面 -> Scheduler -> 同事务创建 queued Task -> Task Scheduler
+Chat 讨论/继续轮 -> 短期 MCP 授权 -> Streamable HTTP MCP -> 草案/任务事务
 ```
 
 已完成 FastAPI 应用入口、统一配置、结构化日志、请求标识、统一响应与错误结构、MySQL 连接、Alembic 首条迁移、存活/就绪检查，以及可切换的页面外壳和真实服务状态展示。
@@ -26,17 +27,23 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 第 09 节实现 MySQL Automation/Automation Run、一次性与五段 Cron、IANA
 时区与 DST、服务端时间预览、创建编辑启停、触发历史、重叠跳过和中断核查，
 以及真实 Automation 列表、创建/编辑和详情页面。
+第 10 节实现官方 MCP Python SDK Streamable HTTP Server、按 Chat Run 短期授权、
+任务草案确认与幂等消费、真实 Task 关联，以及 MySQL Skill CRUD、软删除和页面。
+Skill 只管理文本，不在本课自动加载或执行。
 
 当前明确不包含：账号与授权、跨任务工作成果目录、模型 API 适配器、持久任务
-队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、工具连接和管理数据。
+队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、外部 Connector、企业
+OAuth/长期 MCP 客户端、Skill 运行时加载和管理数据。
 相关入口必须保持禁用或标注“后续实现”，不得伪造成功结果。Chat 和 Task 的
 “后台”都是单进程内监管任务，不承诺多实例、任务式持久恢复或跨机器接管。
+真实 Agent CLI 当前只支持 Codex；Mock 是离线协议测试替身，不连接真实模型。
+不要把其他未实现 CLI 列为当前能力或验收前置。
 
 ## 技术栈
 
 | 层次 | 技术 |
 | --- | --- |
-| 后端 | Python 3.12、FastAPI、Uvicorn |
+| 后端 | Python 3.12、FastAPI、Uvicorn、MCP Python SDK 2.3.0 |
 | 数据访问 | SQLAlchemy 2、PyMySQL、Alembic |
 | 数据库 | MySQL 8.0 |
 | 配置 | 环境变量、根目录 `.env`、`pydantic-settings` |
@@ -52,6 +59,8 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 backend/
   app/api/          HTTP 路由、响应与错误处理
   app/chat/         Chat 事务、后台监管、展示队列与 SSE 契约
+  app/mcp/          MCP Server、短期授权、任务草案和幂等创建
+  app/skills/       Skill CRUD 与软删除
   app/automation/   Automation 时间规则、扫描、事务入队、历史与重叠核查
   app/core/         配置、日志、请求上下文
   app/db/           SQLAlchemy 引擎、会话与模型
@@ -92,6 +101,15 @@ materials/          用户提供的外部只读输入
 - 运行中的 Task 取消、超时和重启必须保留最先有效原因；清理未确认时标记 interrupted 并阻止新任务领取，不得宣称安全取消或自动重跑。
 - Local 不提供隔离；Docker 提供容器资源边界但不能宣称企业级强隔离。未知适配器/插件、能力不匹配或依赖不可用时必须失败，不能回退。
 - 用户目标默认经 stdin 传递；不得把凭据写入 argv、普通日志或事件正文，也不得从请求动态加载模块、程序或任意环境变量。
+- 平台 MCP 必须使用官方 SDK Streamable HTTP；每个 Chat Run 使用独立短期授权，
+  `tools/list` 和 `tools/call` 都按本轮工具白名单校验。令牌只可在运行所需的
+  内存/子进程环境中出现，不得进入浏览器、数据库明文、argv、工具响应或普通日志。
+- 讨论轮不得获得 `create_task`；确认后的继续轮只绑定一个草案。`create_task`
+  必须读取已确认草案，并把 `consumed`、Task 与来源关联放在同一事务提交。
+- AI 文本、工具参数或 `confirmed=true` 不能替代员工确认；页面必须基于数据库
+  中的草案状态展示确认、取消、过期和真实 Task ID。
+- Skill 内容是不可信文本；CRUD 不执行、不安装、不注入运行时，也不得把保存
+  成功描述为 Agent 已使用。
 - 新增迁移必须可从空数据库执行，并可在已有版本上重复运行到 `head`。
 - 保留已有工作；涉及破坏性数据操作、技术栈变更或公开部署时先与用户确认。
 

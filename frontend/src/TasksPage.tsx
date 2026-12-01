@@ -563,6 +563,10 @@ export default function TasksPage() {
                     <dd>{detail.source_session_id || "—"}</dd>
                   </div>
                   <div>
+                    <dt>任务草案</dt>
+                    <dd>{detail.source_draft_id || "—"}</dd>
+                  </div>
+                  <div>
                     <dt>关联任务</dt>
                     <dd>{detail.parent_task_id || "—"}</dd>
                   </div>

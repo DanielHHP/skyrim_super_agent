@@ -451,6 +451,19 @@ class MockAgentAdapter(AgentAdapter):
                 else "/app"
             )
         }
+        if request.mcp_server_url and request.mcp_token:
+            env.update(
+                {
+                    "SUPERAGENT_MCP_URL": request.mcp_server_url,
+                    "SUPERAGENT_MCP_TOKEN": request.mcp_token,
+                    "SUPERAGENT_MCP_TOOLS": ",".join(
+                        request.mcp_allowed_tools
+                    ),
+                    "SUPERAGENT_MCP_DRAFT_ID": (
+                        request.mcp_draft_id or ""
+                    ),
+                }
+            )
         description = (
             "mock-cli",
             "local-python" if environment == "local" else "container-python",
@@ -546,6 +559,22 @@ class CodexAgentAdapter(AgentAdapter):
         if not self.config.codex_use_user_config:
             args.append("--ignore-user-config")
         args.extend(["--color", "never", "-s", sandbox])
+        if request.mcp_server_url and request.mcp_token:
+            args.extend(
+                [
+                    "-c",
+                    "mcp_servers.superagent.url="
+                    + json.dumps(request.mcp_server_url),
+                    "-c",
+                    "mcp_servers.superagent.bearer_token_env_var="
+                    + json.dumps("SUPERAGENT_MCP_TOKEN"),
+                    "-c",
+                    "mcp_servers.superagent.tool_timeout_sec=60",
+                    "-c",
+                    "mcp_servers.superagent.default_tools_approval_mode="
+                    + json.dumps("approve"),
+                ]
+            )
         if request.session_ref:
             args.extend(
                 ["resume", "-m", request.model_id]
@@ -564,6 +593,19 @@ class CodexAgentAdapter(AgentAdapter):
             else self.config.codex_docker_program
         )
         environment_values: dict[str, str] = {}
+        if request.mcp_server_url and request.mcp_token:
+            environment_values.update(
+                {
+                    "SUPERAGENT_MCP_TOKEN": request.mcp_token,
+                    "SUPERAGENT_MCP_URL": request.mcp_server_url,
+                    "SUPERAGENT_MCP_TOOLS": ",".join(
+                        request.mcp_allowed_tools
+                    ),
+                    "SUPERAGENT_MCP_DRAFT_ID": (
+                        request.mcp_draft_id or ""
+                    ),
+                }
+            )
         trusted_passthrough = {"CODEX_API_KEY", "OPENAI_API_KEY"}
         for key in trusted_passthrough:
             if key in self.config.passthrough_environment and os.environ.get(

@@ -6,6 +6,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.response import respond
 from app.automation.errors import AutomationServiceError
 from app.chat.errors import ChatServiceError
+from app.skills.errors import SkillServiceError
 from app.tasks.errors import TaskServiceError
 
 
@@ -35,6 +36,17 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AutomationServiceError)
     async def automation_error(
         request: Request, exc: AutomationServiceError
+    ) -> JSONResponse:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+
+    @app.exception_handler(SkillServiceError)
+    async def skill_error(
+        request: Request, exc: SkillServiceError
     ) -> JSONResponse:
         return respond(
             request,

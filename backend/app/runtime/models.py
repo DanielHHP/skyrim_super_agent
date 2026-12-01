@@ -191,6 +191,10 @@ class RunRequest:
     context_materials: tuple[str, ...] = ()
     session_ref: str | None = None
     allowed_tools: tuple[str, ...] = ()
+    mcp_server_url: str | None = None
+    mcp_token: str | None = None
+    mcp_allowed_tools: tuple[str, ...] = ()
+    mcp_draft_id: str | None = None
     runtime_options: Mapping[str, str] = field(default_factory=dict)
     request_id: str | None = None
 

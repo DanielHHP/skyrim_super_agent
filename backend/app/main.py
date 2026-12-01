@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -10,22 +12,45 @@ from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
 from app.db.session import get_session_factory
+from app.mcp.grants import McpGrantService
+from app.mcp.server import (
+    McpPlatform,
+    configure_mcp_http,
+    create_mcp_server,
+)
 from app.runtime.manager import RuntimeManager
+from app.skills.service import SkillService
 from app.tasks.service import TaskService
+
+mcp_log = logging.getLogger("superagent.mcp")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     runtime = RuntimeManager.from_settings(settings)
+    mcp_platform: McpPlatform = app.state.mcp_platform
+    try:
+        await asyncio.to_thread(mcp_platform.grants.revoke_all)
+    except Exception as exc:
+        mcp_log.warning(
+            "stale MCP grant cleanup deferred",
+            extra={"error_type": type(exc).__name__},
+        )
     chat_service = ChatService(
         settings=settings,
         runtime=runtime,
         session_factory=get_session_factory(),
+        mcp_platform=mcp_platform,
     )
     task_service = TaskService(
         settings=settings,
         runtime=runtime,
+        session_factory=get_session_factory(),
+    )
+    mcp_platform.bind(task_service)
+    skill_service = SkillService(
+        settings=settings,
         session_factory=get_session_factory(),
     )
     automation_service = AutomationService(
@@ -37,19 +62,35 @@ async def lifespan(app: FastAPI):
     app.state.chat_service = chat_service
     app.state.task_service = task_service
     app.state.automation_service = automation_service
+    app.state.skill_service = skill_service
     await task_service.start()
     await automation_service.start()
-    try:
-        yield
-    finally:
-        await automation_service.shutdown()
-        await task_service.shutdown()
-        await chat_service.shutdown()
+    async with app.state.mcp_session_manager.run():
+        try:
+            yield
+        finally:
+            await automation_service.shutdown()
+            await task_service.shutdown()
+            await chat_service.shutdown()
+            try:
+                await app.state.mcp_platform.grants.revoke_all()
+            except Exception:
+                pass
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     setup_logging(settings.log_level, settings.service_name)
+    session_factory = get_session_factory()
+    mcp_grants = McpGrantService(
+        settings=settings,
+        session_factory=session_factory,
+    )
+    mcp_platform = McpPlatform(settings=settings, grants=mcp_grants)
+    mcp_server = create_mcp_server(settings, mcp_platform)
+    mcp_http_app, mcp_session_manager = configure_mcp_http(
+        mcp_server, settings
+    )
 
     app = FastAPI(
         title="SuperAgent API",
@@ -60,6 +101,11 @@ def create_app() -> FastAPI:
     )
     register_error_handlers(app)
     app.include_router(api_router)
+    app.state.mcp_platform = mcp_platform
+    app.state.mcp_server = mcp_server
+    app.state.mcp_session_manager = mcp_session_manager
+    app.state.mcp_http_app = mcp_http_app
+    app.mount("/mcp", mcp_http_app)
     app.add_middleware(RequestContextMiddleware)
     return app
 

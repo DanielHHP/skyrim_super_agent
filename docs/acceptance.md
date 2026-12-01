@@ -1,6 +1,94 @@
 # 验收报告
 
-验收日期：2026-12-01（第 09 节）；历史记录保留原验收日期
+验收日期：2026-12-02（第 10 节）；历史记录保留原验收日期
+
+## 第 10 节：平台 MCP、任务草案与 Skill
+
+### 环境与依赖
+
+| 项 | 结果 |
+| --- | --- |
+| MCP Python SDK | `2.3.0`，已写入 `pyproject.toml` 和 `uv.lock` |
+| 传输 | Streamable HTTP，FastAPI `/mcp`，Nginx `/mcp` 同源转发 |
+| 协议 | SDK 现代客户端协商 `2026-07-28`；legacy 初始化协商 `2025-11-25` |
+| Docker / Codex | Docker `29.10.1`；`codex-cli 0.164.0`；真实 Agent CLI 仅 Codex |
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `.venv/bin/python -m compileall -q app migrations tests` | 通过 |
+| Alembic 一致性 | `.venv/bin/alembic check` | `No new upgrade operations detected.` |
+| 后端完整测试 | `.venv/bin/python -m pytest -q` | 102 passed，1 个可选 Docker Runtime 项跳过 |
+| 前端测试 | `npm test` | 14 passed |
+| 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过；从阿里云 PyPI 安装 MCP SDK 等 44 个包 |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+| 主库迁移 | `docker compose run --rm backend alembic upgrade head` | 到 `0005 (head)` |
+
+自动化覆盖：
+
+- 官方 SDK 的真实 Streamable HTTP 客户端完成现代协商、legacy
+  `initialize`、`tools/list`、`tools/call`、错误参数和未知工具；
+- 缺失、撤销、跨身份、跨会话、忙碌 Session 和不可信 Origin 被拒绝；
+- 讨论轮工具列表严格为 `prepare_task/list_tasks/get_task`，继续轮严格为
+  `create_task`；猜测 `create_task` 和伪造 owner 参数失败；
+- 草案提案不创建 Task；确认、重复确认、取消、过期和消费状态正确；
+- 确认后继续产生新 Chat Run，MCP 从确认草案创建真实 Task，页面可读取
+  `task_id`；重复继续返回 `409/DRAFT_CONSUMED`；
+- 两线程并发创建同一草案只产生一个 Task；Task 写入与草案消费失败整笔回滚；
+- 令牌只出现在子进程环境，不进入 Mock/Codex argv；
+- Skill 创建、列表省略正文、详情、修改、软删除、缺失 404、超限 422、
+  owner 字段拒绝和内容安全文本化；
+- 前端草案确认、继续、真实 Task 链接、Skill CRUD/软删除和 XSS 文本显示。
+
+### Compose 贯通
+
+用新建 backend/frontend 镜像和 `0005` 迁移经 Nginx `8080` 完成：
+
+| 检查 | 结果 |
+| --- | --- |
+| 健康检查 | `/api/v1/health/ready=200`，数据库 `up` |
+| Chat 讨论轮 | SSE 成功；Mock 经真实 MCP 协议创建 `pending` 草案 |
+| 草案 | `48254b8c-5d1a-4f43-996d-9c45e6b47b7f` |
+| 员工确认 | `200/confirmed`，未在确认接口创建 Task |
+| 继续轮 | SSE 成功；继续轮仅获 `create_task` |
+| 消费结果 | `consumed`，Task `52d10c23-239f-4f35-a9cf-01ef1d286ae9` |
+| Task 执行 | `succeeded`；`source_draft_id` 等于原草案 ID |
+| Skill 贯通 | 创建 `1f9c9dfe-7fdb-4a48-99fb-32a356f2d60a`，列表可见，删除后详情 404 |
+| 外部 MCP 无令牌 | Nginx `/mcp/` 返回 `401 invalid_token` |
+| 服务日志 | stdout JSON；MCP 调用只见工具/状态/ID，不含令牌或草案正文 |
+
+### 真实 Codex + MCP
+
+使用项目现有 Codex 适配器、`RUNTIME_CODEX_USE_USER_CONFIG=true` 和本机受信任
+Codex provider 配置完成真实模型调用。未使用全局
+`--dangerously-bypass-approvals-and-sandbox`；MCP 只配置
+`default_tools_approval_mode="approve"`，shell 仍为 `read-only`。
+
+| 检查 | 结果 |
+| --- | --- |
+| Session | `f314ec9e-749d-4fa7-8b47-4e50c37117c3` |
+| 讨论轮 | Codex 实际调用 `prepare_task`，Chat SSE `succeeded` |
+| 草案 | `57b61c4f-3876-4b53-8d38-3d2b75392b81`，`pending`，无 Task |
+| 人工确认 | `confirmed` |
+| 继续轮 | Codex 实际调用 `create_task`，Chat SSE `succeeded` |
+| 消费结果 | 草案 `consumed`，Task `2b8ac0fe-b3fb-43f5-a31a-f199bf2160f1` |
+| Task | `queued`，`source_draft_id` 和 `member-feature-code` 与草案一致 |
+
+为只验收 MCP 建任务链路，本次测试进程未领取该 Task，因此状态保持 `queued`；
+Task 的真实执行链已由 Compose Mock 验收，未把“创建成功”写成“执行成功”。
+
+### 验证边界
+
+- MCP 协议、授权、Mock 端到端、Compose Local 和真实 Codex 工具调用已验证。
+- 真实 Agent CLI 当前只支持 Codex；其他 CLI 不属于当前能力。
+- Compose 内的 Mock 使用后端容器自己的 `127.0.0.1:8000`。Docker Runtime 的
+  独立网络没有 MCP 可达性，本轮未放开网络绕过；可选 Docker Runtime 测试跳过。
+- 当前授权是单实例内部短期 Bearer 能力，不是企业 OAuth/SSO、外部长期 Connector
+  或公开免认证服务。
+- Skill 只是文本 CRUD，不加载、不执行、不分发，也不能据此宣称 Agent 已采用。
 
 ## 第 09 节：Automation、时区与定时入队
 

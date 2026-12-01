@@ -68,6 +68,18 @@ class Settings(BaseSettings):
     chat_event_queue_max_events: int = 256
     chat_event_queue_max_bytes: int = 256 * 1024
     chat_save_max_retries: int = 3
+    task_draft_ttl_seconds: int = 30 * 60
+
+    mcp_server_name: str = "superagent-platform"
+    mcp_server_url: str = "http://127.0.0.1:8000/mcp"
+    mcp_grant_ttl_seconds: int = 15 * 60
+    mcp_max_request_body_bytes: int = 256 * 1024
+    mcp_allowed_hosts: str = (
+        "127.0.0.1:*,localhost:*,backend:*,app:*"
+    )
+    mcp_allowed_origins: str = (
+        "http://127.0.0.1:*,http://localhost:*"
+    )
 
     task_identity: str = "local-dev-user"
     task_agent_id: str = "superagent.default"
@@ -100,6 +112,10 @@ class Settings(BaseSettings):
     automation_max_goal_bytes: int = 32 * 1024
     automation_max_acceptance_bytes: int = 32 * 1024
     automation_runs_page_size: int = 20
+
+    skill_max_name_chars: int = 200
+    skill_max_description_chars: int = 1000
+    skill_max_content_bytes: int = 200 * 1024
 
     def database_url(self) -> URL:
         return URL.create(

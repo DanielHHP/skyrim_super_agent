@@ -3,13 +3,17 @@
 ## 总体状态
 
 第 05 节初始化、第 06 节 CLI Runtime、第 07 节 Chat、第 08 节任务调度与
-Watchdog，以及第 09 节 Automation 已完成。Chat 已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
+Watchdog、第 09 节 Automation，以及第 10 节 MCP/草案/Skill 已完成。Chat
+已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
 续聊、保存失败和重启中断恢复。Task 已接入持久化队列、唯一 Task Run、
 Scheduler/Worker/Watchdog、受控模板、事件、用量、交付文件和独立审阅。
 Automation 已接入一次性/五段 Cron、IANA 时区与 DST、服务端预览、启停、
 同事务创建普通 Task、触发历史、重叠跳过和人工中断核查。
+平台 MCP 已接入官方 SDK Streamable HTTP、按运行短期授权、工具白名单、真实
+Task 草案确认/继续和幂等事务创建；Skill CRUD 页面和软删除已接入。Skill 尚未
+加载到运行时。
 Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，并在显式
-加载受信任本机配置后完成一次真实模型冒烟。
+加载受信任本机配置后完成真实 MCP 草案与确认后任务创建链路。
 生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
 [待确认问题](open-questions.md)。
 
@@ -62,6 +66,12 @@ Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协�
 | 完成 | Automation 重叠与核查 | 最后一次实际 Task 检查、跳过历史、中断核查和幂等确认 |
 | 完成 | Automation API 与页面 | CRUD、预览、启停、分页历史、Task 跳转和真实页面 |
 | 完成 | Automation 自动化测试 | 时间规则、接口事务、三类写入失败回滚和前端交互 |
+| 完成 | MCP Server | 官方 SDK `2.3.0`、Bearer 鉴权、Host/Origin、工具过滤和协议测试 |
+| 完成 | 任务草案与授权 | 讨论/继续轮授权、确认/取消/过期/撤销、跨会话与跨身份隔离 |
+| 完成 | MCP 创建 Task | 草案行锁、同事务消费、真实 Task 关联、并发幂等和回滚 |
+| 完成 | Chat 继续链路 | 确认后新 Run、MCP 调用、真实 Task 链接和页面状态 |
+| 完成 | Skill 管理 | MySQL CRUD、软删除、纯文本安全页面和运行时加载边界 |
+| 完成 | 第 10 节测试 | SDK 真实现代/legacy 协议、前端草案和 Skill 交互 |
 
 ## 主要交付
 

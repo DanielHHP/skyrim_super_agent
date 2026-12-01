@@ -41,6 +41,15 @@ Automation Scheduler -> 到期短事务 -> 调用方事务内创建 queued Task
                                    -> 写 Automation Run + 推进 next_run_at -> 唤醒 Task Scheduler
 ```
 
+第 10 节增加平台 MCP、草案确认和 Skill 管理：
+
+```text
+Chat Run -> 短期 MCP 授权 -> Streamable HTTP MCP tools/list / tools/call
+讨论轮 -> prepare_task -> pending Task Draft -> 员工确认
+继续轮 -> 单一 create_task 授权 -> 草案消费 + Task 创建同事务 -> Task Scheduler
+Skill 页面 -> Skill CRUD -> 软删除文本资料（不加载到 Runtime）
+```
+
 这里的后台仍是当前 FastAPI 单进程内任务，不是持久任务队列。服务重启只将遗留
 运行安全标记为中断，不重新执行 CLI。账号、多机 Worker、自动重试和旧 CLI
 资源跨重启恢复仍不属于当前实现，不创建占位成功接口，也不展示伪造数据。
@@ -79,19 +88,27 @@ Automation Scheduler -> 到期短事务 -> 调用方事务内创建 queued Task
 - `backend/app/automation/service.py`：Automation CRUD、扫描、同事务入队、
   重叠判断、分页历史和中断核查。
 - `backend/app/api/automations.py`：Automation 配置、预览、启停、历史和核查接口。
+- `backend/app/mcp/grants.py`：短期 MCP 授权、令牌摘要、撤销和工具审计。
+- `backend/app/mcp/drafts.py`：任务草案、确认、过期、取消和幂等消费事务。
+- `backend/app/mcp/server.py`：官方 SDK MCP Server、Bearer 鉴权、Host/Origin
+  校验和按轮工具过滤。
+- `backend/app/skills/service.py`：Skill CRUD、字符/字节限制和软删除。
+- `backend/app/api/skills.py`：Skill 普通业务 API。
 - `backend/templates/`：研发和内容两套无敏感数据输入样例。
 
 SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready` 是同步路由，FastAPI 在线程池中执行阻塞查询。引擎统一设置 3 秒连接、读取和写入超时。
 
 ### 前端
 
-- `frontend/src/App.tsx`：工作台、任务、Automation、工作成果、管理页面及壳层导航。
+- `frontend/src/App.tsx`：工作台、任务、Automation、Skill、工作成果、管理页面及壳层导航。
 - `frontend/src/TasksPage.tsx`：真实任务列表、创建、详情、轮询、文件与审阅。
 - `frontend/src/AutomationsPage.tsx`：计划列表、创建/编辑、服务端预览、启停、
   触发历史和中断核查。
+- `frontend/src/SkillsPage.tsx`：Skill 列表、新建、查看、编辑和删除确认。
 - `frontend/src/ServiceStatus.tsx`：首屏检查一次就绪状态，支持失败后手动重试。
 - `frontend/src/api.ts`：使用相对 `/api` 路径的 Chat 与健康请求。
-- `frontend/src/ChatWorkbench.tsx`：真实会话、消息、发送和停止工作台。
+- `frontend/src/ChatWorkbench.tsx`：真实会话、消息、发送、停止、任务草案确认/
+  取消/继续和真实 Task 链接。
 - `frontend/src/sse.ts`：UTF-8 流解码与 SSE 拆包解析。
 - `frontend/src/styles.css`：参考静态 Demo 的三栏工作台、顶部导航和窄屏重排。
 - `frontend/src/App.test.tsx`：导航、Chat 主链、相对 API 和重试行为。
@@ -103,7 +120,7 @@ SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready`
 - `backend/Dockerfile`：Python 3.12 镜像，使用 `uv sync --frozen` 安装锁定依赖。
 - `backend/Dockerfile.runtime-mock`：固定的 Python 3.12 Mock CLI 运行镜像。
 - `frontend/Dockerfile`：Node 22 构建，Nginx 1.27 提供静态文件。
-- `frontend/nginx.conf`：将 `/api/` 原路径代理至 `backend:8000`。
+- `frontend/nginx.conf`：将 `/api/` 和 `/mcp` 代理至 `backend:8000`。
 - `docker-compose.yml`：`mysql`、`backend`、`frontend` 三服务；MySQL 使用命名卷。
 - `docker/mysql/init/`：首次数据卷初始化时创建主库、测试库并授权给应用账号。
 
@@ -232,6 +249,7 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 - 任务：真实创建、稳定队列、轮询详情、停止、事件、交付物、用量和人工审阅。
 - Automation：真实计划配置、一次性/五段 Cron、时区与 DST 预览、历史 Task
   跳转、重叠跳过和人工中断核查；`created` 只表示入队。
+- Skill：真实列表、新建、查看、编辑、删除确认和软删除；明确运行时不加载。
 - 工作成果：空状态，不使用 Demo 文件填充。
 - 管理：用户、Agent、模型、用量职责卡片，明确尚未登录且不读取企业数据。
 
@@ -244,8 +262,9 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
   不尝试恢复旧 CLI 进程。
 - 多实例和远程 Worker 需要把内存句柄替换为持久化任务与受控 Worker 协议，
   当前单进程语义不能直接外推为集群语义。
-- 当前已有 `system_metadata`、Chat 五张业务表、Task 五张业务表和 Automation
-  两张业务表；新业务数据继续在对应领域设计。
+- 当前已有 `system_metadata`、Chat 五张业务表、Task 五张业务表、Automation
+  两张业务表，以及 Task Draft、MCP Grant/Audit 和 Skill 等第 10 节数据表；
+  新业务数据继续在对应领域设计。
 - LiteLLM 类模型网关仅作为后续候选架构，需先以独立 PoC 验证 Codex 协议兼容、
   密钥边界、流式/取消、费用和故障切换；当前不引入该依赖。
 
@@ -295,3 +314,39 @@ Automation 与 Task Scheduler 分离。Automation 只负责到点决定“创建
 重新验证任务归属、相对路径、普通文件类型、大小和可读性；HTML 使用附件
 Content-Disposition，页面不执行不可信内容。审阅状态独立于执行状态，只允许在
 运行结束且清理确认后修改。
+
+## MCP、任务草案与 Skill（第 10 节）
+
+平台 MCP 使用官方 Python SDK `2.3.0` 的 MCPServer 和 Streamable HTTP 传输，
+挂载在 FastAPI `/mcp`。HTTP 层使用 SDK Bearer 鉴权；工具列表和工具调用又从
+请求上下文解析同一短期授权，按本轮白名单做第二次检查。MCP 协议响应不套普通
+业务响应信封。
+
+每个 Chat Run 在提交消息/Run 的同时写入一条 `mcp_grants` 摘要记录。完整随机
+令牌只在内存和子进程运行环境中存在，不写数据库、浏览器、工具响应、argv 或
+普通日志。讨论轮只允许 `prepare_task`、`list_tasks`、`get_task`，且
+`draft_id=null`；继续轮只允许 `create_task`，并绑定一个草案。Run 进入任何
+终态后撤销，服务启动时尽力撤销上一进程遗留记录。
+
+`task_drafts` 保存来源 Run、消费 Run、快照内容、输入模板、状态、确认人/时间、
+任务关联和过期时间。确认与取消通过页面 API 完成，不信任模型文本或工具参数。
+继续接口在同一短事务中锁定草案和 Session，只有 `confirmed`、未过期且 Session
+可执行时才创建新 Chat Run。已消费草案先于过期判断处理，返回
+`DRAFT_CONSUMED`，不因时间过去抹掉已有 Task 关联。
+
+`create_task` 校验授权中的草案 ID 与服务端草案完全一致，再调用 TaskService
+的调用方事务入口。草案 `consumed`、Task、来源 Session、来源草案和消费 Run
+同事务提交；草案 ID/Task ID 的关联保证并发重复调用只产生一个 Task。工具只
+返回真实 `task_id`、标题和状态，提交后才唤醒 Scheduler。HTTP 响应丢失后的重试
+从已消费草案返回原 Task。
+
+Skill 使用 `skills` 表保存服务端身份、名称、描述、Markdown 文本、创建/更新
+人和软删除时间。API 只允许当前教学身份访问未删除记录；请求体不能指定 owner。
+页面只按纯文本显示内容，不渲染 Markdown HTML，也不把保存解释为 Agent 已加载。
+
+Mock CLI 子进程使用 SDK 的真实 HTTP MCP 客户端完成发现和调用，令牌来自环境
+变量。Codex 适配器使用 `mcp_servers.superagent.*` 非敏感配置和
+`bearer_token_env_var`，并用 server 级 `default_tools_approval_mode="approve"`
+自动批准平台 MCP 工具；Codex shell sandbox 仍保持只读，不启用全局绕过。
+真实 Agent CLI 当前只支持 Codex，Mock 是测试替身。本机 Codex 已完成真实
+讨论轮 `prepare_task` 和确认后继续轮 `create_task` 全链路。

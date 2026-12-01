@@ -20,7 +20,16 @@ from app.db.models import (
     ChatRunRecord,
     ChatSessionRecord,
     ChatUsageRecord,
+    TaskDraftRecord,
 )
+from app.mcp.drafts import DraftServiceError
+from app.mcp.grants import (
+    CONTINUATION_TOOLS,
+    DISCUSSION_TOOLS,
+    McpGrantService,
+    PreparedGrant,
+)
+from app.mcp.server import McpPlatform
 from app.runtime.manager import RunHandle, RuntimeManager
 from app.runtime.models import (
     RunEventType,
@@ -68,6 +77,8 @@ class ReservedChatRun:
     workspace: Path
     session_ref: str | None
     config_snapshot: dict[str, Any]
+    mcp_token: str | None = None
+    mcp_draft_id: str | None = None
     request_id: str | None = None
 
 
@@ -246,10 +257,13 @@ class ChatService:
         settings: Settings,
         runtime: RuntimeManager,
         session_factory: Any,
+        mcp_platform: McpPlatform,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
+        self.mcp_platform = mcp_platform
+        self.mcp_grants: McpGrantService = mcp_platform.grants
         self.identity = settings.chat_identity.strip()
         positive = {
             "CHAT_MAX_MESSAGE_BYTES": settings.chat_max_message_bytes,
@@ -347,6 +361,90 @@ class ChatService:
             marker.snapshot.run_id if marker else None,
         )
 
+    async def task_drafts(
+        self, session_id: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        if self.mcp_platform.drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "task draft service is unavailable",
+            )
+        return await self.mcp_platform.drafts.list_for_session(
+            self.identity, session_id
+        )
+
+    async def confirm_task_draft(
+        self, session_id: str, draft_id: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        if self.mcp_platform.drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "task draft service is unavailable",
+            )
+        try:
+            return await self.mcp_platform.drafts.confirm(
+                self.identity, session_id, draft_id
+            )
+        except DraftServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
+
+    async def cancel_task_draft(
+        self, session_id: str, draft_id: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        if self.mcp_platform.drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "task draft service is unavailable",
+            )
+        try:
+            return await self.mcp_platform.drafts.cancel(
+                self.identity, session_id, draft_id
+            )
+        except DraftServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
+
+    async def continue_task_draft(
+        self,
+        session_id: str,
+        draft_id: str,
+        request_id: str | None = None,
+    ) -> ChatDisplayQueue:
+        await self.ensure_recovered()
+        await self._retry_failed_saves()
+        with self._save_failures_lock:
+            if session_id in self._save_failures:
+                raise ChatServiceError(
+                    409,
+                    "SAVE_FAILED",
+                    "the previous reply is not saved; retry is still blocked",
+                )
+        content = (
+            f"用户已确认任务草案 {draft_id}。"
+            "请调用 create_task，并仅使用服务端保存的草案内容创建任务。"
+        )
+        reserved = await asyncio.to_thread(
+            self._reserve_run_sync,
+            session_id,
+            content,
+            request_id,
+            draft_id,
+        )
+        queue = self._start_reserved_run(reserved)
+        return queue
+
     async def send_message(
         self,
         session_id: str,
@@ -377,6 +475,12 @@ class ChatService:
             normalized,
             request_id,
         )
+        queue = self._start_reserved_run(reserved)
+        return queue
+
+    def _start_reserved_run(
+        self, reserved: ReservedChatRun
+    ) -> ChatDisplayQueue:
         queue = ChatDisplayQueue(
             max_events=self.settings.chat_event_queue_max_events,
             max_bytes=self.settings.chat_event_queue_max_bytes,
@@ -386,7 +490,7 @@ class ChatService:
         queue.publish(
             ChatStreamEvent(
                 type="accepted",
-                session_id=session_id,
+                session_id=reserved.session_id,
                 run_id=reserved.run_id,
                 sequence=1,
                 data={
@@ -493,6 +597,18 @@ class ChatService:
                 environment=reserved.config_snapshot["environment"],
                 model_id=reserved.config_snapshot.get("model_id"),
                 session_ref=reserved.session_ref,
+                mcp_server_url=(
+                    self.mcp_grants.server_url
+                    if reserved.mcp_token
+                    else None
+                ),
+                mcp_token=reserved.mcp_token,
+                mcp_allowed_tools=(
+                    CONTINUATION_TOOLS
+                    if reserved.mcp_draft_id
+                    else DISCUSSION_TOOLS
+                ),
+                mcp_draft_id=reserved.mcp_draft_id,
                 request_id=reserved.request_id,
             )
             try:
@@ -654,6 +770,18 @@ class ChatService:
             state.queue.close()
             self._cancel_requested.discard(reserved.run_id)
             self._displays.pop(reserved.run_id, None)
+            try:
+                await asyncio.to_thread(
+                    self.mcp_grants.revoke_run, reserved.run_id
+                )
+            except Exception as exc:
+                chat_log.warning(
+                    "MCP grant revocation failed",
+                    extra={
+                        "chat_run_id": reserved.run_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
             if result is not None and result.cleanup_confirmed:
                 if handle is not None:
                     try:
@@ -1009,6 +1137,7 @@ class ChatService:
         session_id: str,
         content: str,
         request_id: str | None = None,
+        draft_id: str | None = None,
     ) -> ReservedChatRun:
         run_id = str(uuid.uuid4())
         user_message_id = str(uuid.uuid4())
@@ -1016,6 +1145,7 @@ class ChatService:
         now = _utc_naive()
         conflict: ChatServiceError | None = None
         result: ReservedChatRun | None = None
+        prepared_grant: PreparedGrant | None = None
         with self.session_factory.begin() as database:
             session = database.scalar(
                 select(ChatSessionRecord)
@@ -1029,9 +1159,44 @@ class ChatService:
                 raise ChatServiceError(
                     404, "SESSION_NOT_FOUND", "chat session not found"
                 )
+            draft: TaskDraftRecord | None = None
+            if draft_id is not None:
+                draft = database.scalar(
+                    select(TaskDraftRecord)
+                    .where(
+                        TaskDraftRecord.id == draft_id,
+                        TaskDraftRecord.owner_identity == self.identity,
+                        TaskDraftRecord.session_id == session_id,
+                    )
+                    .with_for_update()
+                )
+                if draft is None:
+                    raise ChatServiceError(
+                        404, "DRAFT_NOT_FOUND", "task draft not found"
+                    )
+                if draft.status == "consumed":
+                    conflict = ChatServiceError(
+                        409,
+                        "DRAFT_CONSUMED",
+                        "task draft was already consumed",
+                    )
+                elif draft.expires_at <= now:
+                    draft.status = "expired"
+                    draft.updated_at = now
+                    conflict = ChatServiceError(
+                        409, "DRAFT_EXPIRED", "task draft has expired"
+                    )
+                elif draft.status != "confirmed":
+                    conflict = ChatServiceError(
+                        409,
+                        "DRAFT_NOT_READY",
+                        "task draft has not been confirmed",
+                    )
             current_config = self._session_config()
             stored_config = session.config_snapshot or {}
-            if any(
+            if conflict is not None:
+                pass
+            elif any(
                 stored_config.get(key) != current_config.get(key)
                 for key in (
                     "agent_id",
@@ -1129,6 +1294,12 @@ class ChatService:
                     run_snapshot = {
                         **current_config,
                         "workspace_ref": session.workspace_ref,
+                        "interaction": (
+                            "task_draft_continuation"
+                            if draft_id
+                            else "discussion"
+                        ),
+                        "task_draft_id": draft_id,
                     }
                     run = ChatRunRecord(
                         id=run_id,
@@ -1169,7 +1340,21 @@ class ChatService:
                         workspace=workspace,
                         session_ref=session_ref,
                         config_snapshot=run_snapshot,
+                        mcp_draft_id=draft_id,
                         request_id=request_id,
+                    )
+                    prepared_grant = self.mcp_grants.prepare(
+                        database,
+                        owner_identity=self.identity,
+                        agent_id=current_config["agent_id"],
+                        session_id=session_id,
+                        chat_run_id=run_id,
+                        draft_id=draft_id,
+                        allowed_tools=(
+                            CONTINUATION_TOOLS
+                            if draft_id
+                            else DISCUSSION_TOOLS
+                        ),
                     )
         if conflict is not None:
             raise conflict
@@ -1177,6 +1362,24 @@ class ChatService:
             raise ChatServiceError(
                 409, "SESSION_BUSY", "this chat cannot accept another message"
             )
+        if prepared_grant is None:
+            raise ChatServiceError(
+                503, "MCP_UNAVAILABLE", "MCP grant could not be issued"
+            )
+        result = ReservedChatRun(
+            session_id=result.session_id,
+            run_id=result.run_id,
+            user_message_id=result.user_message_id,
+            assistant_message_id=result.assistant_message_id,
+            goal=result.goal,
+            workspace=result.workspace,
+            session_ref=result.session_ref,
+            config_snapshot=result.config_snapshot,
+            mcp_token=prepared_grant.token,
+            mcp_draft_id=result.mcp_draft_id,
+            request_id=result.request_id,
+        )
+        self.mcp_grants.activate(prepared_grant)
         return result
 
     def _attach_runtime_run_sync(

@@ -1,14 +1,15 @@
 # SuperAgent Python
 
 SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路、第
-06 节插件化 CLI Runtime、第 07 节 Chat、第 08 节任务调度与 Watchdog，
-以及第 09 节 Automation：
+06 节插件化 CLI Runtime、第 07 节 Chat、第 08 节任务调度与 Watchdog、
+第 09 节 Automation，以及第 10 节平台 MCP、任务草案确认与 Skill 管理：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
 Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
 Automation 控制面 -> Scheduler -> 同一事务创建 queued Task
+Chat 讨论轮/继续轮 -> 短期 MCP 授权 -> Streamable HTTP MCP -> 草案/任务事务
 ```
 
 工作台已提供真实会话创建、消息保存、流式回复、停止和刷新历史。会话、消息、
@@ -26,9 +27,16 @@ Automation 页提供一次性/五段 Cron、IANA 时区、服务端时间预览�
 普通 `queued` Task、写触发历史和推进下一次时间；它不直接启动 CLI，也不新增
 Worker 或任务队列。
 
+第 10 节新增平台自己的 MCP Server。聊天讨论轮可获得任务草案、任务列表和
+任务详情工具；员工在页面明确确认草案后，才由一轮新的 Chat Run 获得只绑定
+该草案的 `create_task` 权限。任务创建、草案消费和会话来源关联在同一 MySQL
+事务提交。Skill 页面提供文本工作说明的创建、查看、编辑和软删除，本课不会
+把 Skill 自动加载到 Agent。
+
 ## 技术栈
 
 - Python 3.12、FastAPI、Uvicorn
+- MCP Python SDK `2.3.0`、Streamable HTTP
 - SQLAlchemy 2、PyMySQL、Alembic、MySQL 8.0
 - React 18、TypeScript、Vite
 - pytest、Vitest、Testing Library
@@ -112,11 +120,15 @@ Chat 并发占用、SSE 事件顺序、Local 续聊，以及 Task 的稳定排�
 有界输出、工作区校验和 Local/Docker 清理契约。Automation 测试覆盖版本与
 启停、五段 Cron、日期/星期 OR、上海与 UTC、DST 跳时/回拨、一次性偏移、
 漏触发合并、重叠跳过、中断核查、分页、身份隔离及 Task/历史/下一次时间三类
-写入失败回滚。
+写入失败回滚。第 10 节测试使用官方 SDK 的真实 Streamable HTTP 客户端完成
+现代协议和 legacy 初始化、工具发现与调用，并覆盖 Origin/鉴权、按轮工具过滤、
+草案确认/继续、会话忙碌、跨会话/跨身份、并发幂等、事务回滚、授权撤销、
+Chat 到真实 Task 链接、Skill CRUD/软删除和前端草案/Skill 页面。
 
 ## Docker Compose
 
-Compose 包含 `mysql`、`backend`、`frontend` 三个服务。数据库使用命名卷；前端 Nginx 将 `/api/` 原路径转发给后端。
+Compose 包含 `mysql`、`backend`、`frontend` 三个服务。数据库使用命名卷；
+前端 Nginx 将 `/api/` 和 `/mcp` 原路径转发给后端。
 
 ```bash
 cp .env.example .env
@@ -331,6 +343,115 @@ Local 残留进程需要部署者按运行记录中的受控资源信息检查�
 | `TASK_FINAL_SAVE_RETRY_SECONDS` | `1` | 最终写入重试基准间隔 |
 | `TASK_SHUTDOWN_TIMEOUT_SECONDS` | `10` | 正常关闭等待确认的期限 |
 
+## MCP、任务草案与 Skill（第 10 节）
+
+### 协议与地址
+
+平台 MCP 使用官方 Python SDK `2.3.0` 的 Streamable HTTP 服务，不手写
+JSON-RPC。SDK 客户端实测会自动协商 `2026-07-28` 现代协议；显式使用
+`mode="legacy"` 时会执行初始化握手，当前协商版本为 `2025-11-25`。服务同时
+支持工具发现、调用、通知、错误参数、未知工具和 Bearer 鉴权。MCP 响应保持
+SDK 协议格式，不包进普通业务 JSON。
+
+默认本机地址是：
+
+```text
+http://127.0.0.1:8000/mcp
+```
+
+FastAPI 挂载会先返回同源 `/mcp/` 的尾斜杠重定向，官方 SDK 与 Codex HTTP
+MCP 客户端会正常跟随。Compose 中后端内部的 Local CLI 使用
+`http://127.0.0.1:8000/mcp`；如果从容器外经 Nginx 访问，使用
+`http://127.0.0.1:8080/mcp`。部署方必须按 CLI 所在网络命名空间配置
+`MCP_SERVER_URL`，容器里的 `127.0.0.1` 不代表宿主机。
+
+本机已验证 `codex-cli 0.164.0` 能读取相同的 HTTP MCP 配置：
+
+```bash
+codex mcp list \
+  -c 'mcp_servers.superagent.url="http://127.0.0.1:8000/mcp"' \
+  -c 'mcp_servers.superagent.bearer_token_env_var="SUPERAGENT_MCP_TOKEN"' \
+  -c 'mcp_servers.superagent.default_tools_approval_mode="approve"'
+```
+
+Codex 适配器把 URL、`SuperAgent` server 名、`tool_timeout_sec=60` 和
+`bearer_token_env_var` 作为非敏感 `-c` 参数传入，实际短期令牌只放在子进程
+环境变量中。平台 MCP server 使用 `default_tools_approval_mode="approve"`，
+只自动批准这个受短期授权约束的平台 server；Codex shell sandbox 仍保持只读，
+没有使用全局审批/sandbox 绕过。
+
+本课程的真实 Agent CLI 只支持 Codex，Mock 仅用于离线确定性测试。2026-12-02
+已用本机 `codex-cli 0.164.0` 完成真实协议链路：Codex 在讨论轮调用
+`prepare_task` 生成待确认草案，员工确认后在新 Run 中调用 `create_task`，
+返回并持久化真实 Task ID。其他 Agent CLI 不属于当前实现范围。
+
+### 按运行授权与工具
+
+每次 Chat Run 启动前，服务端生成高熵短期令牌，只在内存中保留完整令牌，
+MySQL 只保存 SHA-256 摘要、身份、Agent、Session、Chat Run、草案绑定、工具
+白名单和到期时间：
+
+- 讨论轮：`draft_id=null`，只允许 `prepare_task`、`list_tasks`、`get_task`。
+- 确认后的继续轮：绑定一个具体草案，只允许 `create_task`。
+- `tools/list` 按授权过滤；`tools/call` 再检查一次。模型猜中未授权工具、
+  缺失/过期/撤销令牌、跨身份或跨会话访问都失败。
+- Run 结束、失败、取消或超时后撤销。服务重启后旧内存授权不再有效，启动时
+  尽力把数据库遗留授权标为撤销。
+
+限制请求体默认 256 KiB，并开启 DNS rebinding 防护：只接受配置的 Host 和
+Origin。当前默认只允许本机/Compose 受控地址，不是公开免认证入口，也不代表
+已经完成企业 OAuth、SSO 或外部长期客户端认证。
+
+### 草案确认与幂等创建
+
+聊天 Agent 调用 `prepare_task` 只会写 `pending` 草案，默认 30 分钟有效，不会
+创建 Task。页面加载草案列表后显示标题、目标、验收要求、输入模板和真实状态：
+
+- `pending`：人工点击“确认创建任务”；确认与继续是两个服务端动作。
+- `confirmed`：原 Chat Run 已结束且 Session 可执行时，才允许发起新的继续轮。
+- `consumed`：直接显示持久化的 `task_id`，重复继续返回 `409/DRAFT_CONSUMED`。
+- `cancelled`、`expired`：不能再消费。
+
+确认后继续轮创建新的 Chat Run，并通过一个新 MCP 授权调用
+`create_task(draft_id)`。Task 的标题、目标、验收要求和
+`input_template_id` 全部从数据库中的确认草案读取，第二次工具调用不能替换。
+草案行锁、`consumed` 状态、Task 创建、`source_session_id`、
+`source_draft_id` 和消费 Run 在同一事务提交，提交后才唤醒 Task Scheduler。
+同一草案重复或并发调用返回同一个 Task；模拟 Task 写入失败会整体回滚，草案
+保持 `confirmed`。
+
+默认 Mock CLI 使用 SDK 的真实 Streamable HTTP 客户端完成 `initialize`/
+`discover`、`tools/list` 和 `tools/call`，没有直接调用 Python 服务函数。
+Mock 输出仍明确标记测试数据；它证明协议、授权和事务链路，不代表真实模型
+能力。
+
+### Skill 管理
+
+“Skill”页面提供真实 MySQL CRUD、加载与错误状态。名称最多 200 字符，描述
+最多 1,000 字符，内容必填且最多 200 KiB；身份由服务端决定。删除为软删除，
+列表和详情不再展示。内容按纯文本显示，不渲染或执行 HTML/脚本；保存不会执行
+命令、安装依赖、注入系统提示或自动加载到 Agent。版本、审批、团队/公司分层、
+附件和运行时分发属于后续课程。
+
+### 配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TASK_DRAFT_TTL_SECONDS` | `1800` | 草案有效期 |
+| `MCP_SERVER_NAME` | `superagent-platform` | MCP server 名 |
+| `MCP_SERVER_URL` | `http://127.0.0.1:8000/mcp` | 交给服务端 CLI 的地址 |
+| `MCP_GRANT_TTL_SECONDS` | `900` | 单轮短期授权上限 |
+| `MCP_MAX_REQUEST_BODY_BYTES` | `262144` | MCP 请求体上限 |
+| `MCP_ALLOWED_HOSTS` | `127.0.0.1:*,localhost:*,backend:*,app:*` | Host 允许列表 |
+| `MCP_ALLOWED_ORIGINS` | `http://127.0.0.1:*,http://localhost:*` | Origin 允许列表 |
+| `SKILL_MAX_NAME_CHARS` | `200` | Skill 名称字符上限 |
+| `SKILL_MAX_DESCRIPTION_CHARS` | `1000` | Skill 描述字符上限 |
+| `SKILL_MAX_CONTENT_BYTES` | `204800` | Skill 内容 UTF-8 上限 |
+
+第 10 节迁移为 `0005`。启动顺序仍是先 `alembic upgrade head`，再启动单实例
+后端和前端。Compose 使用阿里云 PyPI 镜像构建后端；目前未拉取 GHCR 镜像，
+后续如使用则遵循项目决策中的南京大学镜像入口和固定版本标签要求。
+
 ## Automation（第 09 节）
 
 ### 使用方式
@@ -430,7 +551,7 @@ Docker 插件每次创建临时容器，使用 `--network none`、非 root 数�
 或特权选项。它提供容器资源边界，但不是企业级强隔离。Docker 环境不支持会话
 恢复。
 
-### Codex CLI（可选）
+### Codex CLI（唯一真实 Agent CLI）
 
 适配器按 `codex exec --json` 的线程、消息和 Token 字段实现，使用有来源的
 脱敏夹具测试解析；本机已确认 `codex-cli 0.164.0` 及非交互参数。2026-11-28
@@ -473,6 +594,11 @@ Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表�
 - `GET /api/v1/chat/sessions/{id}/messages`：读取按时间、ID 稳定排序的历史。
 - `POST /api/v1/chat/sessions/{id}/messages`：保存消息与 Run 后返回本轮 SSE。
 - `POST /api/v1/chat/sessions/{id}/stop`：登记停止并请求对应 Runtime 句柄取消。
+- `GET /api/v1/chat/sessions/{id}/task-drafts`：读取当前会话全部任务草案。
+- `POST /api/v1/chat/sessions/{id}/task-drafts/{draft_id}/confirm|cancel`：
+  保存人工确认或取消，不直接创建 Task。
+- `POST /api/v1/chat/sessions/{id}/task-drafts/{draft_id}/continue`：确认后的
+  继续轮；成功时返回 Chat SSE，已消费/忙碌/阻塞/过期使用普通 JSON 错误。
 - `POST /api/v1/tasks`：保存并按调度流程执行一个任务。
 - `GET /api/v1/tasks`、`GET /api/v1/tasks/{id}`：列表和详情。
 - `GET /api/v1/tasks/{id}/events`：按连续序号和游标读取事件，默认 50、最多 100 条。
@@ -488,6 +614,10 @@ Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表�
 - `GET /api/v1/automations/{id}/runs`：稳定游标分页读取触发历史。
 - `POST /api/v1/automations/{id}/runs/{run_id}/resolve-overlap`：人工核查并
   解除特定中断触发记录的阻塞。
+- `/mcp`：官方 SDK 的 Streamable HTTP MCP 入口，使用短期 Bearer 授权和
+  SDK 协议响应，不使用普通业务响应包装。
+- `POST/GET /api/v1/skills`、`GET/PUT/DELETE /api/v1/skills/{id}`：
+  Skill 创建、列表、详情、修改和软删除。
 - 每个请求由服务端生成 `request_id`，同时写入响应 JSON、`X-Request-ID` 响应头和 JSON 日志。
 - 空白或超长消息为 `422`；会话不存在为安全的 `404`；运行占用或阻塞为
   `409`。Task 的非法参数/游标为 `422`，不存在或无权访问为安全 `404`，

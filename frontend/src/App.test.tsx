@@ -44,6 +44,9 @@ function defaultFetch(input: RequestInfo | URL): Promise<Response> {
   if (path.endsWith("/automations")) {
     return Promise.resolve(jsonResponse({ automations: [] }));
   }
+  if (path.endsWith("/skills")) {
+    return Promise.resolve(jsonResponse({ skills: [] }));
+  }
   if (path.endsWith("/input-templates")) {
     return Promise.resolve(jsonResponse({ templates: [] }));
   }
@@ -69,6 +72,12 @@ describe("application shell", () => {
       screen.getByRole("heading", { name: "定时工作" }),
     ).toBeVisible();
     expect(await screen.findByText("暂无 Automation")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Skill" }));
+    expect(
+      screen.getByRole("heading", { name: "Skill 管理" }),
+    ).toBeVisible();
+    expect(await screen.findByText("暂无 Skill")).toBeVisible();
 
     fireEvent.click(
       screen.getByRole("button", { name: "工作成果" }),
@@ -113,6 +122,9 @@ describe("application shell", () => {
       }
       if (path.endsWith("/input-templates")) {
         return Promise.resolve(jsonResponse({ templates: [] }));
+      }
+      if (path.endsWith("/skills")) {
+        return Promise.resolve(jsonResponse({ skills: [] }));
       }
       throw new Error(`unexpected request: ${path}`);
     });
@@ -336,6 +348,128 @@ describe("application shell", () => {
           ) && init?.method === "POST",
       ),
     ).toBe(true);
+  });
+
+  it("confirms a MCP task draft and only links the persisted task id", async () => {
+    let draftReads = 0;
+    const pendingDraft = {
+      draft_id: "draft-1",
+      title: "开发会员权益页面",
+      goal: "完成页面与测试",
+      acceptance_criteria: "提供测试记录",
+      input_template_id: "member-feature-code",
+      status: "pending",
+      expires_at: "2026-12-01T11:00:00Z",
+      task_id: null,
+      confirmed_at: null,
+      created_at: "2026-12-01T10:00:00Z",
+    };
+    const confirmedDraft = {
+      ...pendingDraft,
+      status: "confirmed",
+      confirmed_at: "2026-12-01T10:01:00Z",
+    };
+    const consumedDraft = {
+      ...confirmedDraft,
+      status: "consumed",
+      task_id: "task-real-1",
+    };
+    const streamText = [
+      'event: accepted\ndata: {"type":"accepted","session_id":"session-1","run_id":"run-2","sequence":1,"data":{}}\n\n',
+      'event: output\ndata: {"type":"output","session_id":"session-1","run_id":"run-2","sequence":2,"data":{"text":"已通过 MCP 创建任务","truncated":false}}\n\n',
+      'event: finished\ndata: {"type":"finished","session_id":"session-1","run_id":"run-2","sequence":3,"data":{"status":"succeeded","saved":true,"truncated":false}}\n\n',
+    ].join("");
+    const streamBytes = new TextEncoder().encode(streamText);
+    const fetchMock = vi.fn(
+      (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path.includes("/health/ready")) {
+          return Promise.resolve(readyResponse(true));
+        }
+        if (path.endsWith("/chat/sessions")) {
+          return Promise.resolve(
+            jsonResponse({
+              sessions: [
+                {
+                  session_id: "session-1",
+                  title: "会员任务",
+                  status: "idle",
+                  updated_at: "2026-12-01T10:00:00Z",
+                  error: null,
+                },
+              ],
+            }),
+          );
+        }
+        if (path.endsWith("/chat/sessions/session-1/messages")) {
+          return Promise.resolve(
+            jsonResponse({
+              session_id: "session-1",
+              title: "会员任务",
+              status: "idle",
+              error: null,
+              messages: [],
+            }),
+          );
+        }
+        if (
+          path.endsWith("/task-drafts") &&
+          init?.method !== "POST"
+        ) {
+          draftReads += 1;
+          return Promise.resolve(
+            jsonResponse({
+              drafts: [
+                draftReads === 1 ? pendingDraft : consumedDraft,
+              ],
+            }),
+          );
+        }
+        if (path.endsWith("/task-drafts/draft-1/confirm")) {
+          return Promise.resolve(jsonResponse(confirmedDraft));
+        }
+        if (path.endsWith("/task-drafts/draft-1/continue")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            body: {
+              getReader: () => {
+                let read = false;
+                return {
+                  read: async () => {
+                    if (read) {
+                      return { done: true, value: undefined };
+                    }
+                    read = true;
+                    return { done: false, value: streamBytes };
+                  },
+                };
+              },
+            },
+          } as unknown as Response);
+        }
+        throw new Error(`unexpected request: ${path}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    expect(
+      await screen.findByText("开发会员权益页面"),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "确认创建任务" }),
+    );
+    const taskLink = await screen.findByRole("button", {
+      name: /查看任务 task-rea/,
+    });
+    expect(taskLink).toBeVisible();
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).endsWith("/task-drafts/draft-1/continue"),
+      ),
+    ).toBe(true);
+    expect(screen.queryByText(/演示任务已创建/)).not.toBeInTheDocument();
   });
 
   it("creates a task and renders persisted run, artifact and review data", async () => {

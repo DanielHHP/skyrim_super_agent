@@ -2,12 +2,14 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import AutomationsPage from "./AutomationsPage";
 import ChatWorkbench from "./ChatWorkbench";
+import SkillsPage from "./SkillsPage";
 import TasksPage from "./TasksPage";
 
 type View =
   | "workbench"
   | "tasks"
   | "automations"
+  | "skills"
   | "results"
   | "admin";
 
@@ -15,6 +17,7 @@ const NAVIGATION: Array<{ id: View; label: string }> = [
   { id: "workbench", label: "工作台" },
   { id: "tasks", label: "任务" },
   { id: "automations", label: "Automation" },
+  { id: "skills", label: "Skill" },
   { id: "results", label: "工作成果" },
   { id: "admin", label: "管理" },
 ];
@@ -202,6 +205,7 @@ export default function App() {
         {view === "workbench" && <Workbench />}
         {view === "tasks" && <TasksPage />}
         {view === "automations" && <AutomationsPage />}
+        {view === "skills" && <SkillsPage />}
         {view === "results" && <ResultsPage />}
         {view === "admin" && <AdminPage />}
       </div>

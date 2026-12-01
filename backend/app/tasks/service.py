@@ -472,6 +472,23 @@ class TaskService:
         await self.ensure_recovered()
         return await asyncio.to_thread(self._detail_sync, task_id)
 
+    async def list_tasks_for_owner(
+        self, owner_identity: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        tasks = await asyncio.to_thread(
+            self._list_tasks_for_owner_sync, owner_identity
+        )
+        return {"tasks": tasks}
+
+    async def task_detail_for_owner(
+        self, task_id: str, owner_identity: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        return await asyncio.to_thread(
+            self._detail_for_owner_sync, task_id, owner_identity
+        )
+
     async def task_events(
         self,
         task_id: str,
@@ -612,6 +629,10 @@ class TaskService:
         goal: str,
         acceptance_criteria: str | None,
         input_template_id: str | None,
+        owner_identity: str | None = None,
+        agent_id: str | None = None,
+        source_session_id: str | None = None,
+        source_draft_id: str | None = None,
     ) -> str:
         """Validate and add a queued Task without owning the transaction."""
         prepared = self.prepare_task_creation(
@@ -620,7 +641,14 @@ class TaskService:
             acceptance_criteria=acceptance_criteria,
             input_template_id=input_template_id,
         )
-        return self._insert_task_record(database, prepared)
+        return self._insert_task_record(
+            database,
+            prepared,
+            owner_identity=owner_identity,
+            agent_id=agent_id,
+            source_session_id=source_session_id,
+            source_draft_id=source_draft_id,
+        )
 
     def has_active_task(self, task_id: str) -> bool:
         tracker = self._active.get(task_id)
@@ -701,19 +729,26 @@ class TaskService:
         database: Any,
         prepared: PreparedTask,
         *,
+        owner_identity: str | None = None,
+        agent_id: str | None = None,
         source_session_id: str | None = None,
+        source_draft_id: str | None = None,
         parent_task_id: str | None = None,
     ) -> str:
         task_id = str(uuid.uuid4())
         now = _utc_naive()
+        config = self._config_snapshot(prepared.template)
+        if agent_id:
+            config["agent_id"] = agent_id
         database.add(
             TaskRecord(
                 id=task_id,
-                owner_identity=self.identity,
+                owner_identity=owner_identity or self.identity,
                 title=prepared.title,
                 goal=prepared.goal,
                 acceptance_criteria=prepared.acceptance_criteria,
                 source_session_id=source_session_id,
+                source_draft_id=source_draft_id,
                 input_template_id=(
                     prepared.template.id if prepared.template else None
                 ),
@@ -724,7 +759,7 @@ class TaskService:
                 reviewer=None,
                 reviewed_at=None,
                 review_comment=None,
-                config_snapshot=self._config_snapshot(prepared.template),
+                config_snapshot=config,
                 resource_cleanup_confirmed=None,
                 block_reason=None,
                 created_at=now,
@@ -734,11 +769,16 @@ class TaskService:
         return task_id
 
     def _load_task_sync(self, task_id: str) -> dict[str, Any]:
+        return self._load_task_for_owner_sync(task_id, self.identity)
+
+    def _load_task_for_owner_sync(
+        self, task_id: str, owner_identity: str
+    ) -> dict[str, Any]:
         with self.session_factory() as database:
             task = database.scalar(
                 select(TaskRecord).where(
                     TaskRecord.id == task_id,
-                    TaskRecord.owner_identity == self.identity,
+                    TaskRecord.owner_identity == owner_identity,
                 )
             )
             if task is None:
@@ -748,11 +788,18 @@ class TaskService:
             return self._task_summary(task)
 
     def _list_tasks_sync(self) -> list[dict[str, Any]]:
+        return self._list_tasks_for_owner_sync(self.identity)
+
+    def _list_tasks_for_owner_sync(
+        self, owner_identity: str
+    ) -> list[dict[str, Any]]:
         with self.session_factory() as database:
             tasks = list(
                 database.scalars(
                     select(TaskRecord)
-                    .where(TaskRecord.owner_identity == self.identity)
+                    .where(
+                        TaskRecord.owner_identity == owner_identity
+                    )
                     .order_by(
                         TaskRecord.created_at.desc(),
                         TaskRecord.id.desc(),
@@ -774,11 +821,16 @@ class TaskService:
         }
 
     def _detail_sync(self, task_id: str) -> dict[str, Any]:
+        return self._detail_for_owner_sync(task_id, self.identity)
+
+    def _detail_for_owner_sync(
+        self, task_id: str, owner_identity: str
+    ) -> dict[str, Any]:
         with self.session_factory() as database:
             task = database.scalar(
                 select(TaskRecord).where(
                     TaskRecord.id == task_id,
-                    TaskRecord.owner_identity == self.identity,
+                    TaskRecord.owner_identity == owner_identity,
                 )
             )
             if task is None:
@@ -819,6 +871,7 @@ class TaskService:
             "goal": task.goal,
             "acceptance_criteria": task.acceptance_criteria,
             "source_session_id": task.source_session_id,
+            "source_draft_id": task.source_draft_id,
             "status": task.status,
             "stop_requested": task.stop_requested,
             "created_at": _iso_utc(task.created_at),

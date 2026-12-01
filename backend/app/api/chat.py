@@ -25,6 +25,10 @@ class SendMessageRequest(BaseModel):
     content: str
 
 
+class EmptyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 def _chat_service(request: Request) -> ChatService:
     return request.app.state.chat_service
 
@@ -115,7 +119,67 @@ async def send_message(
 async def stop_run(
     request: Request,
     session_id: str,
-    _payload: CreateSessionRequest | None = Body(default=None),
+    _payload: EmptyRequest | None = Body(default=None),
 ) -> JSONResponse:
     data = await _chat_service(request).stop(session_id)
     return ok(request, data)
+
+
+@router.get("/sessions/{session_id}/task-drafts")
+async def list_task_drafts(
+    request: Request, session_id: str
+) -> JSONResponse:
+    data = await _chat_service(request).task_drafts(session_id)
+    return ok(request, data)
+
+
+@router.post("/sessions/{session_id}/task-drafts/{draft_id}/confirm")
+async def confirm_task_draft(
+    request: Request,
+    session_id: str,
+    draft_id: str,
+    _payload: EmptyRequest | None = Body(default=None),
+) -> JSONResponse:
+    data = await _chat_service(request).confirm_task_draft(
+        session_id, draft_id
+    )
+    return ok(request, data)
+
+
+@router.post("/sessions/{session_id}/task-drafts/{draft_id}/cancel")
+async def cancel_task_draft(
+    request: Request,
+    session_id: str,
+    draft_id: str,
+    _payload: EmptyRequest | None = Body(default=None),
+) -> JSONResponse:
+    data = await _chat_service(request).cancel_task_draft(
+        session_id, draft_id
+    )
+    return ok(request, data)
+
+
+@router.post(
+    "/sessions/{session_id}/task-drafts/{draft_id}/continue",
+    response_model=None,
+)
+async def continue_task_draft(
+    request: Request,
+    session_id: str,
+    draft_id: str,
+    _payload: EmptyRequest | None = Body(default=None),
+) -> Response:
+    try:
+        queue = await _chat_service(request).continue_task_draft(
+            session_id,
+            draft_id,
+            request_id_of(request),
+        )
+    except ChatServiceError as exc:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+    return _sse_response(request, queue)

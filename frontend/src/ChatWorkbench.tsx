@@ -9,15 +9,20 @@ import {
 
 import {
   ApiError,
+  cancelTaskDraft,
+  confirmTaskDraft,
+  continueTaskDraft,
   createChatSession,
   getChatHistory,
   listChatSessions,
+  listTaskDrafts,
   sendChatMessage,
   stopChatRun,
   type ChatMessage,
   type ChatSession,
   type ChatStreamEvent,
   type ChatUsage,
+  type TaskDraft,
 } from "./api";
 import ServiceStatus from "./ServiceStatus";
 import { consumeChatStream } from "./sse";
@@ -35,6 +40,14 @@ const SESSION_STATUS: Record<string, string> = {
   stopping: "停止中",
   disconnected: "连接异常",
   unknown: "状态未知",
+};
+
+const DRAFT_STATUS: Record<string, string> = {
+  pending: "待确认",
+  confirmed: "已确认，尚未创建",
+  consumed: "任务已创建",
+  cancelled: "已取消",
+  expired: "已过期",
 };
 
 function statusLabel(status: string | null | undefined): string {
@@ -121,6 +134,7 @@ export default function ChatWorkbench() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [drafts, setDrafts] = useState<TaskDraft[]>([]);
   const [selectedSession, setSelectedSession] =
     useState<ChatSession | null>(null);
   const [draft, setDraft] = useState("");
@@ -132,6 +146,8 @@ export default function ChatWorkbench() {
   const [composerError, setComposerError] = useState<string | null>(
     null,
   );
+  const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
+  const [draftLiveText, setDraftLiveText] = useState("");
   const streamAbortRef = useRef<AbortController | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -175,6 +191,12 @@ export default function ChatWorkbench() {
     return history;
   }, []);
 
+  const refreshDrafts = useCallback(async (sessionId: string) => {
+    const next = await listTaskDrafts(sessionId);
+    setDrafts(next);
+    return next;
+  }, []);
+
   useEffect(() => {
     let active = true;
     setLoadingSessions(true);
@@ -198,6 +220,7 @@ export default function ChatWorkbench() {
   useEffect(() => {
     if (!selectedId) {
       setMessages([]);
+      setDrafts([]);
       setSelectedSession(null);
       return;
     }
@@ -235,6 +258,11 @@ export default function ChatWorkbench() {
           setLoadingMessages(false);
         }
       });
+    refreshDrafts(selectedId).catch((error) => {
+      if (active) {
+        setNotice(`任务草案加载失败：${errorText(error)}`);
+      }
+    });
     return () => {
       active = false;
     };
@@ -442,6 +470,7 @@ export default function ChatWorkbench() {
         setNotice("回复已生成，但保存失败；该会话暂时不能继续发送。");
       }
       await refreshSessions().catch(() => undefined);
+      await refreshDrafts(sessionId).catch(() => undefined);
     } catch (error) {
       if (abort.signal.aborted) {
         return;
@@ -492,6 +521,142 @@ export default function ChatWorkbench() {
       setNotice("停止仍在确认资源退出。请稍后刷新查看结果。");
     } catch (error) {
       setNotice(`停止请求失败：${errorText(error)}`);
+    }
+  };
+
+  const continueConfirmedDraft = async (taskDraft: TaskDraft) => {
+    if (
+      !selectedId ||
+      sending ||
+      selectedSession?.status !== "idle" ||
+      taskDraft.status !== "confirmed"
+    ) {
+      return;
+    }
+    const sessionId = selectedId;
+    const abort = new AbortController();
+    streamAbortRef.current = abort;
+    setSending(true);
+    setDraftBusyId(taskDraft.draft_id);
+    setDraftLiveText("");
+    setNotice("已进入确认后的继续运行，正在通过 MCP 创建任务。");
+    setSessions((current) =>
+      current.map((session) =>
+        session.session_id === sessionId
+          ? { ...session, status: "running", error: null }
+          : session,
+      ),
+    );
+    setSelectedSession((current) =>
+      current?.session_id === sessionId
+        ? { ...current, status: "running", error: null }
+        : current,
+    );
+    try {
+      const response = await continueTaskDraft(
+        sessionId,
+        taskDraft.draft_id,
+        abort.signal,
+      );
+      let finished = false;
+      let saved = false;
+      await consumeChatStream(response, (streamEvent) => {
+        if (streamEvent.type === "output") {
+          const text = String(streamEvent.data.text || "");
+          setDraftLiveText((current) => current + text);
+        } else if (streamEvent.type === "error") {
+          setNotice(
+            String(streamEvent.data.message || "继续运行失败"),
+          );
+        } else if (streamEvent.type === "finished") {
+          finished = true;
+          saved = Boolean(streamEvent.data.saved);
+        }
+      });
+      await refreshMessages(sessionId).catch(() => undefined);
+      const nextDrafts = await refreshDrafts(sessionId).catch(
+        () => [],
+      );
+      await refreshSessions().catch(() => undefined);
+      const currentDraft = nextDrafts.find(
+        (item) => item.draft_id === taskDraft.draft_id,
+      );
+      if (currentDraft?.task_id) {
+        setNotice(`任务已创建：${currentDraft.task_id}`);
+      } else if (!finished) {
+        setNotice(
+          "继续运行连接在完成事件前关闭；请先刷新草案，确认是否已创建任务。",
+        );
+      } else if (!saved) {
+        setNotice("继续运行已结束，但回复保存失败。");
+      } else {
+        setNotice("继续运行已结束，但尚未发现真实任务关联。");
+      }
+    } catch (error) {
+      if (abort.signal.aborted) {
+        return;
+      }
+      setNotice(`继续运行失败：${errorText(error)}`);
+      await refreshMessages(sessionId).catch(() => undefined);
+      await refreshDrafts(sessionId).catch(() => undefined);
+      await refreshSessions().catch(() => undefined);
+    } finally {
+      if (streamAbortRef.current === abort) {
+        streamAbortRef.current = null;
+      }
+      setDraftBusyId(null);
+      setDraftLiveText("");
+      setSending(false);
+    }
+  };
+
+  const confirmAndContinue = async (taskDraft: TaskDraft) => {
+    if (!selectedId || draftBusyId) {
+      return;
+    }
+    setDraftBusyId(taskDraft.draft_id);
+    setNotice("正在保存人工确认。");
+    try {
+      const confirmed = await confirmTaskDraft(
+        selectedId,
+        taskDraft.draft_id,
+      );
+      setDrafts((current) =>
+        current.map((item) =>
+          item.draft_id === confirmed.draft_id ? confirmed : item,
+        ),
+      );
+      if (selectedSession?.status !== "idle" || sending) {
+        setNotice(
+          "草案已确认。当前聊天仍在运行，结束后再点击“重试创建任务”。",
+        );
+        return;
+      }
+      await continueConfirmedDraft(confirmed);
+    } catch (error) {
+      setNotice(`确认失败：${errorText(error)}`);
+      await refreshDrafts(selectedId).catch(() => undefined);
+    } finally {
+      setDraftBusyId((current) =>
+        current === taskDraft.draft_id ? null : current,
+      );
+    }
+  };
+
+  const cancelDraft = async (taskDraft: TaskDraft) => {
+    if (!selectedId || draftBusyId) {
+      return;
+    }
+    setDraftBusyId(taskDraft.draft_id);
+    try {
+      await cancelTaskDraft(selectedId, taskDraft.draft_id);
+      await refreshDrafts(selectedId);
+      setNotice("任务草案已取消。");
+    } catch (error) {
+      setNotice(`取消失败：${errorText(error)}`);
+      await refreshDrafts(selectedId).catch(() => undefined);
+    } finally {
+      setDraftBusyId(null);
     }
   };
 
@@ -664,6 +829,102 @@ export default function ChatWorkbench() {
               <UsageSummary usage={message.usage} />
             </article>
           ))}
+          {drafts.length > 0 && (
+            <section className="draft-stack" aria-label="任务草案">
+              <div className="draft-stack__heading">
+                <span>任务草案</span>
+                <small>只有人工确认后才会创建 Task</small>
+              </div>
+              {drafts.map((taskDraft) => (
+                <article className="draft-card" key={taskDraft.draft_id}>
+                  <div className="draft-card__heading">
+                    <strong>{taskDraft.title}</strong>
+                    <span
+                      className={`draft-status draft-status--${taskDraft.status}`}
+                    >
+                      {DRAFT_STATUS[taskDraft.status] || taskDraft.status}
+                    </span>
+                  </div>
+                  <p>{taskDraft.goal}</p>
+                  <dl>
+                    <div>
+                      <dt>验收要求</dt>
+                      <dd>
+                        {taskDraft.acceptance_criteria || "未单独填写"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>输入模板</dt>
+                      <dd>{taskDraft.input_template_id || "空工作区"}</dd>
+                    </div>
+                    <div>
+                      <dt>有效期至</dt>
+                      <dd>{formatTime(taskDraft.expires_at)}</dd>
+                    </div>
+                  </dl>
+                  {draftBusyId === taskDraft.draft_id &&
+                    draftLiveText && (
+                      <p className="draft-card__live">
+                        {draftLiveText}
+                      </p>
+                    )}
+                  {taskDraft.task_id && (
+                    <button
+                      className="button button--small button--primary"
+                      type="button"
+                      onClick={() => {
+                        window.location.hash = `#/tasks/${taskDraft.task_id}`;
+                      }}
+                    >
+                      查看任务 {taskDraft.task_id.slice(0, 8)} →
+                    </button>
+                  )}
+                  {taskDraft.status === "pending" && (
+                    <div className="draft-card__actions">
+                      <button
+                        className="button button--small button--primary"
+                        type="button"
+                        disabled={Boolean(draftBusyId) || busy}
+                        onClick={() => void confirmAndContinue(taskDraft)}
+                      >
+                        确认创建任务
+                      </button>
+                      <button
+                        className="button button--small"
+                        type="button"
+                        disabled={Boolean(draftBusyId)}
+                        onClick={() => void cancelDraft(taskDraft)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                  {taskDraft.status === "confirmed" && (
+                    <div className="draft-card__actions">
+                      <button
+                        className="button button--small button--primary"
+                        type="button"
+                        disabled={Boolean(draftBusyId) || busy}
+                        onClick={() =>
+                          void continueConfirmedDraft(taskDraft)
+                        }
+                      >
+                        重试创建任务
+                      </button>
+                      <button
+                        className="button button--small"
+                        type="button"
+                        disabled={Boolean(draftBusyId)}
+                        onClick={() => void cancelDraft(taskDraft)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </section>
+          )}
         </div>
 
         {blocked && (

@@ -1,5 +1,6 @@
 import json
 import time
+import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -88,11 +89,19 @@ def test_chat_lifecycle_persists_messages_runtime_link_and_usage(client):
 
     service = client.app.state.chat_service
     with service.session_factory() as database:
-        run = database.scalar(select(ChatRunRecord))
+        run = database.scalar(
+            select(ChatRunRecord).where(
+                ChatRunRecord.session_id == session_id
+            )
+        )
         assert run is not None
         assert run.runtime_run_id
         assert run.runtime_run_id != run.id
-        link = database.scalar(select(ChatCliSessionRecord))
+        link = database.scalar(
+            select(ChatCliSessionRecord).where(
+                ChatCliSessionRecord.session_id == session_id
+            )
+        )
         assert link is not None
         assert link.cli_session_id is not None
         assert link.cli_session_id.startswith("mock-")
@@ -251,12 +260,13 @@ def test_message_content_column_supports_configured_one_mib_reply_budget(
     session_id = create_session(client)
     service = client.app.state.chat_service
     content = "会" * 70_000
+    message_id = str(uuid.uuid4())
     with service.session_factory.begin() as database:
         database.add(
             ChatMessageRecord(
-                id="00000000-0000-0000-0000-000000000099",
+                id=message_id,
                 session_id=session_id,
-                run_id="00000000-0000-0000-0000-000000000098",
+                run_id=str(uuid.uuid4()),
                 role="assistant",
                 content=content,
                 status="succeeded",
@@ -269,7 +279,7 @@ def test_message_content_column_supports_configured_one_mib_reply_budget(
     with service.session_factory() as database:
         stored = database.get(
             ChatMessageRecord,
-            "00000000-0000-0000-0000-000000000099",
+            message_id,
         )
         assert stored is not None
         assert stored.content == content

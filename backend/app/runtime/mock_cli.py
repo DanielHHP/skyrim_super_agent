@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -56,6 +58,78 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+async def call_mcp(goal: str) -> dict[str, Any]:
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    url = os.environ.get("SUPERAGENT_MCP_URL", "")
+    token = os.environ.get("SUPERAGENT_MCP_TOKEN", "")
+    draft_id = os.environ.get("SUPERAGENT_MCP_DRAFT_ID", "")
+    expected_tools = {
+        item
+        for item in os.environ.get(
+            "SUPERAGENT_MCP_TOOLS", ""
+        ).split(",")
+        if item
+    }
+    if not url or not token:
+        raise RuntimeError("MCP configuration is missing")
+    async with httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {token}"}
+    ) as http_client:
+        transport = streamable_http_client(
+            url,
+            http_client=http_client,
+            terminate_on_close=False,
+        )
+        async with Client(transport) as client:
+            listing = await client.list_tools()
+            tools = {tool.name for tool in listing.tools}
+            if tools != expected_tools:
+                raise RuntimeError(
+                    "MCP tools/list did not match the grant"
+                )
+            if draft_id:
+                result = await client.call_tool(
+                    "create_task", {"draft_id": draft_id}
+                )
+            else:
+                template_id: str | None = None
+                if "会员" in goal or "代码" in goal:
+                    template_id = "member-feature-code"
+                elif "学习" in goal or "内容" in goal:
+                    template_id = "member-learning-content"
+                arguments: dict[str, Any] = {
+                    "title": goal.strip().splitlines()[0][:80],
+                    "goal": goal.strip(),
+                    "acceptance_criteria": (
+                        "核对目标、交付物与验证记录，由员工人工审阅。"
+                    ),
+                }
+                if template_id:
+                    arguments["input_template_id"] = template_id
+                result = await client.call_tool(
+                    "prepare_task", arguments
+                )
+            if result.is_error:
+                text = " ".join(
+                    str(item.text)
+                    for item in result.content
+                    if getattr(item, "type", None) == "text"
+                )
+                raise RuntimeError(text or "MCP tool call failed")
+            structured = getattr(result, "structured_content", None)
+            if isinstance(structured, dict):
+                return structured
+            for item in result.content:
+                if getattr(item, "type", None) == "text":
+                    parsed = json.loads(item.text)
+                    if isinstance(parsed, dict):
+                        return parsed
+            raise RuntimeError("MCP tool returned no structured result")
+
+
 def run(args: argparse.Namespace, goal: str) -> int:
     session_id = args.resume_session or args.session_id
     if args.task_mode:
@@ -69,6 +143,38 @@ def run(args: argparse.Namespace, goal: str) -> int:
             "test_data": True,
         }
     )
+
+    mcp_result: dict[str, Any] | None = None
+    if os.environ.get("SUPERAGENT_MCP_URL"):
+        try:
+            mock_output("Mock 正在通过 MCP 协议发现平台工具。")
+            mcp_result = asyncio.run(call_mcp(goal))
+            if mcp_result.get("draft_id"):
+                mock_output(
+                    "已准备待确认任务草案 "
+                    f"{mcp_result['draft_id']}（Mock 协议测试数据）。"
+                )
+            elif mcp_result.get("task_id"):
+                mock_output(
+                    "已通过 MCP 创建任务 "
+                    f"{mcp_result['task_id']}，状态 "
+                    f"{mcp_result.get('status')}（Mock 协议测试数据）。"
+                )
+        except Exception as exc:
+            mock_output(
+                "MCP 协议调用失败（Mock 测试数据）："
+                + str(exc)[:300]
+            )
+            emit(
+                {
+                    "type": "mock",
+                    "event": "finished",
+                    "test_data": True,
+                    "is_error": True,
+                    "result": "MCP 工具调用失败，任务没有创建。",
+                }
+            )
+            return 4
 
     if args.scenario == "slow":
         mock_output("Mock 慢输出开始（测试数据）。")
