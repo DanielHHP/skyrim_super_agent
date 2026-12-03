@@ -1,9 +1,18 @@
 from fastapi import APIRouter
 
-from app.api import automations, chat, connectors, health, skills, tasks
+from app.api import (
+    agents,
+    automations,
+    chat,
+    connectors,
+    health,
+    skills,
+    tasks,
+)
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
+api_router.include_router(agents.router)
 api_router.include_router(chat.router)
 api_router.include_router(tasks.router)
 api_router.include_router(automations.router)

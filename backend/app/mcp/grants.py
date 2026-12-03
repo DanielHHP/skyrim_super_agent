@@ -16,8 +16,19 @@ from app.core.config import Settings
 from app.db.models import McpGrantRecord
 
 DISCUSSION_TOOLS = ("prepare_task", "list_tasks", "get_task")
-CONTINUATION_TOOLS = ("create_task",)
-ALL_TOOLS = (*DISCUSSION_TOOLS, *CONTINUATION_TOOLS)
+SUPER_DISCUSSION_TOOLS = (
+    "list_agents",
+    "prepare_agent",
+    *DISCUSSION_TOOLS,
+)
+TASK_CONTINUATION_TOOLS = ("create_task",)
+AGENT_CONTINUATION_TOOLS = ("create_agent",)
+CONTINUATION_TOOLS = TASK_CONTINUATION_TOOLS
+ALL_TOOLS = (
+    *SUPER_DISCUSSION_TOOLS,
+    *TASK_CONTINUATION_TOOLS,
+    *AGENT_CONTINUATION_TOOLS,
+)
 mcp_log = logging.getLogger("superagent.mcp")
 
 
@@ -37,6 +48,7 @@ class ActiveGrant:
     session_id: str
     chat_run_id: str
     draft_id: str | None
+    draft_type: str | None
     allowed_tools: tuple[str, ...]
     expires_at: datetime
 
@@ -69,10 +81,15 @@ class McpGrantService:
         chat_run_id: str,
         draft_id: str | None,
         allowed_tools: tuple[str, ...],
+        draft_type: str | None = None,
     ) -> PreparedGrant:
         unknown = set(allowed_tools) - set(ALL_TOOLS)
         if unknown:
             raise ValueError("unknown MCP tools requested")
+        if draft_type not in {None, "task", "agent"}:
+            raise ValueError("unknown MCP draft type")
+        if bool(draft_id) != bool(draft_type):
+            raise ValueError("draft ID and type must be provided together")
         now = _utc_naive()
         grant = ActiveGrant(
             grant_id=str(uuid.uuid4()),
@@ -81,6 +98,7 @@ class McpGrantService:
             session_id=session_id,
             chat_run_id=chat_run_id,
             draft_id=draft_id,
+            draft_type=draft_type,
             allowed_tools=tuple(allowed_tools),
             expires_at=now
             + timedelta(seconds=self.settings.mcp_grant_ttl_seconds),
@@ -96,6 +114,7 @@ class McpGrantService:
                 session_id=grant.session_id,
                 chat_run_id=grant.chat_run_id,
                 draft_id=grant.draft_id,
+                draft_type=grant.draft_type,
                 allowed_tools=list(grant.allowed_tools),
                 expires_at=grant.expires_at,
                 revoked_at=None,
@@ -155,6 +174,7 @@ class McpGrantService:
                 "session_id": grant.session_id,
                 "chat_run_id": grant.chat_run_id,
                 "draft_id": grant.draft_id,
+                "draft_type": grant.draft_type,
             },
         )
 

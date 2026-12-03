@@ -70,6 +70,14 @@ class Settings(BaseSettings):
     chat_event_queue_max_bytes: int = 256 * 1024
     chat_save_max_retries: int = 3
     task_draft_ttl_seconds: int = 30 * 60
+    agent_draft_ttl_seconds: int = 30 * 60
+    agent_max_name_chars: int = 200
+    agent_max_role_bytes: int = 8 * 1024
+    agent_max_personality_bytes: int = 8 * 1024
+    agent_max_skills: int = 20
+    agent_max_per_owner: int = 50
+    agent_allowed_execution_configs: str = ""
+    agent_material_max_bytes: int = 2 * 1024 * 1024
 
     mcp_server_name: str = "superagent-platform"
     mcp_server_url: str = "http://127.0.0.1:8000/mcp"

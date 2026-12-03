@@ -66,6 +66,12 @@ describe("application shell", () => {
     render(<App />);
     await screen.findByText("后端与数据库均可访问");
 
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    expect(
+      screen.getByRole("heading", { name: "数字员工" }),
+    ).toBeVisible();
+    expect(await screen.findByText("Agent 列表")).toBeVisible();
+
     fireEvent.click(screen.getByRole("button", { name: "任务" }));
     expect(screen.getByRole("heading", { name: "任务" })).toBeVisible();
     expect(await screen.findByText("暂无任务")).toBeVisible();
@@ -98,7 +104,7 @@ describe("application shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "管理" }));
     expect(screen.getByRole("heading", { name: "管理" })).toBeVisible();
-    for (const title of ["用户", "Agent", "模型", "用量"]) {
+    for (const title of ["用户", "模型", "用量"]) {
       expect(
         screen.getByRole("heading", { name: title }),
       ).toBeVisible();

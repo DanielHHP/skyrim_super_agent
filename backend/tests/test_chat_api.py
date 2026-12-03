@@ -165,7 +165,7 @@ def test_chat_empty_invalid_missing_and_oversized_messages_are_safe(client):
     assert history["messages"] == []
 
 
-def test_same_session_reservation_is_atomic_and_other_session_can_run(client):
+def test_agent_single_turn_lock_spans_sessions(client):
     service = client.app.state.chat_service
     first = create_session(client)
     second = create_session(client)
@@ -176,8 +176,10 @@ def test_same_session_reservation_is_atomic_and_other_session_can_run(client):
     assert busy.value.status_code == 409
     assert busy.value.code == "SESSION_BUSY"
 
-    other = service._reserve_run_sync(second, "other")
-    assert other.run_id != reserved.run_id
+    with pytest.raises(ChatServiceError) as agent_busy:
+        service._reserve_run_sync(second, "other")
+    assert agent_busy.value.status_code == 409
+    assert agent_busy.value.code == "AGENT_BUSY"
     with service.session_factory() as database:
         first_runs = list(
             database.scalars(

@@ -40,6 +40,8 @@ export type ChatSessionStatus =
 
 export type ChatSession = {
   session_id: string;
+  agent_id?: string;
+  agent?: AgentRef | null;
   title: string;
   status: ChatSessionStatus;
   updated_at: string;
@@ -49,6 +51,81 @@ export type ChatSession = {
 export type ChatError = {
   code: string;
   message: string;
+};
+
+export type AgentKind = "standard" | "super";
+
+export type AgentRef = {
+  agent_id: string;
+  kind: AgentKind;
+  name: string;
+  avatar: string | null;
+  status: "active" | "deleted";
+};
+
+export type AgentExecution = {
+  ref: string;
+  adapter: string;
+  environment: string;
+  model_id: string | null;
+  config_version: string;
+};
+
+export type AgentSkill = {
+  skill_id: string;
+  name: string;
+  description: string;
+  available: boolean;
+  updated_at: string;
+};
+
+export type AgentConnectorBinding = {
+  connector_id: string;
+  allowed_tools: string[];
+};
+
+export type Agent = {
+  agent_id: string;
+  kind: AgentKind;
+  name: string;
+  role_description: string;
+  personality: string;
+  avatar: string | null;
+  status: "active" | "deleted";
+  model_mode: "default" | "pinned";
+  execution_config_ref: string | null;
+  execution: AgentExecution;
+  agent_revision: number;
+  current_session_id: string | null;
+  skills: AgentSkill[];
+  connector_bindings: AgentConnectorBinding[];
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+export type AgentInput = {
+  name?: string;
+  role_description?: string;
+  personality?: string;
+  avatar?: string | null;
+  model_mode?: "default" | "pinned";
+  execution_config_ref?: string | null;
+  skill_ids?: string[];
+  connector_bindings?: AgentConnectorBinding[];
+};
+
+export type AgentSessionList = {
+  agent_id: string;
+  current_session_id: string | null;
+  sessions: Array<{
+    session_id: string;
+    agent_id: string;
+    title: string;
+    status: ChatSessionStatus;
+    updated_at: string;
+    created_at: string;
+  }>;
 };
 
 export type ChatUsage = {
@@ -76,6 +153,8 @@ export type ChatMessage = {
 
 export type ChatHistory = {
   session_id: string;
+  agent_id?: string;
+  agent?: AgentRef | null;
   title: string;
   status: ChatSessionStatus;
   error: ChatError | null;
@@ -102,9 +181,41 @@ export type TaskDraft = {
   goal: string;
   acceptance_criteria: string;
   input_template_id: string | null;
+  assignee_agent_id?: string | null;
+  assignee_name?: string | null;
+  assignee_agent_revision: number | null;
   status: TaskDraftStatus;
   expires_at: string;
   task_id: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+};
+
+export type AgentDraftStatus =
+  | "pending"
+  | "confirmed"
+  | "consumed"
+  | "cancelled"
+  | "expired";
+
+export type AgentDraft = {
+  draft_id: string;
+  draft_type: "agent";
+  initiator_agent_id: string;
+  session_id: string;
+  name: string;
+  role_description: string;
+  personality: string;
+  avatar: string | null;
+  model_mode: "default" | "pinned";
+  execution_config_ref: string | null;
+  skill_ids: string[];
+  skills: AgentSkill[];
+  connector_bindings: AgentConnectorBinding[];
+  status: AgentDraftStatus;
+  expires_at: string;
+  created_agent_id: string | null;
+  created_session_id: string | null;
   confirmed_at: string | null;
   created_at: string;
 };
@@ -174,6 +285,7 @@ export async function listChatSessions(): Promise<ChatSession[]> {
 export async function createChatSession(): Promise<
   Omit<ChatSession, "updated_at" | "error"> & {
     created_at: string;
+    agent_id?: string;
   }
 > {
   return jsonRequest("/api/v1/chat/sessions", {
@@ -238,6 +350,73 @@ export async function listTaskDrafts(
     )}/task-drafts`,
   );
   return data.drafts;
+}
+
+export async function listAgentDrafts(
+  sessionId: string,
+): Promise<AgentDraft[]> {
+  const data = await jsonRequest<{ drafts: AgentDraft[] }>(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/agent-drafts`,
+  );
+  return data.drafts;
+}
+
+export async function confirmAgentDraft(
+  sessionId: string,
+  draftId: string,
+): Promise<AgentDraft> {
+  return jsonRequest(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/agent-drafts/${encodeURIComponent(draftId)}/confirm`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function cancelAgentDraft(
+  sessionId: string,
+  draftId: string,
+): Promise<AgentDraft> {
+  return jsonRequest(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/agent-drafts/${encodeURIComponent(draftId)}/cancel`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function continueAgentDraft(
+  sessionId: string,
+  draftId: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const response = await fetch(
+    `/api/v1/chat/sessions/${encodeURIComponent(
+      sessionId,
+    )}/agent-drafts/${encodeURIComponent(draftId)}/continue`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal,
+    },
+  );
+  if (response.ok) {
+    return response;
+  }
+  let body: Partial<Envelope<unknown>> | null = null;
+  try {
+    body = (await response.json()) as Partial<Envelope<unknown>>;
+  } catch {
+    // Keep a stable message for proxy failures.
+  }
+  throw new ApiError(
+    body?.message || `继续运行失败（HTTP ${response.status}）`,
+    body?.code || "REQUEST_FAILED",
+    response.status,
+  );
 }
 
 export async function confirmTaskDraft(
@@ -352,6 +531,81 @@ export async function deleteSkill(
   });
 }
 
+export async function listAgents(): Promise<{
+  agents: Agent[];
+  execution_configs: AgentExecution[];
+}> {
+  return jsonRequest("/api/v1/agents");
+}
+
+export async function createAgent(input: AgentInput): Promise<Agent> {
+  return jsonRequest("/api/v1/agents", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateAgent(
+  agentId: string,
+  input: AgentInput,
+): Promise<Agent> {
+  return jsonRequest(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteAgent(
+  agentId: string,
+): Promise<{ agent_id: string; deleted: boolean; deleted_at: string }> {
+  return jsonRequest(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listAgentSessions(
+  agentId: string,
+): Promise<AgentSessionList> {
+  return jsonRequest(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/sessions`,
+  );
+}
+
+export async function createAgentSession(
+  agentId: string,
+): Promise<{
+  session_id: string;
+  agent_id: string;
+  title: string;
+  status: ChatSessionStatus;
+  created_at: string;
+  updated_at: string;
+}> {
+  return jsonRequest(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/sessions`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function selectAgentSession(
+  agentId: string,
+  sessionId: string,
+): Promise<{
+  session_id: string;
+  agent_id: string;
+  title: string;
+  status: ChatSessionStatus;
+  created_at: string;
+  updated_at: string;
+}> {
+  return jsonRequest(
+    `/api/v1/agents/${encodeURIComponent(
+      agentId,
+    )}/sessions/${encodeURIComponent(sessionId)}/select`,
+    { method: "POST", body: "{}" },
+  );
+}
+
 export type TaskStatus =
   | "queued"
   | "running"
@@ -371,6 +625,8 @@ export type TaskSummary = {
   status: TaskStatus;
   stop_requested: boolean;
   review_status: ReviewStatus;
+  assignee_agent_id?: string | null;
+  assignee_name?: string | null;
   created_at: string;
   updated_at: string;
 };

@@ -133,6 +133,70 @@ async def list_task_drafts(
     return ok(request, data)
 
 
+@router.get("/sessions/{session_id}/agent-drafts")
+async def list_agent_drafts(
+    request: Request, session_id: str
+) -> JSONResponse:
+    data = await _chat_service(request).agent_drafts(session_id)
+    return ok(request, data)
+
+
+@router.post(
+    "/sessions/{session_id}/agent-drafts/{draft_id}/confirm"
+)
+async def confirm_agent_draft(
+    request: Request,
+    session_id: str,
+    draft_id: str,
+    _payload: EmptyRequest | None = Body(default=None),
+) -> JSONResponse:
+    data = await _chat_service(request).confirm_agent_draft(
+        session_id, draft_id
+    )
+    return ok(request, data)
+
+
+@router.post(
+    "/sessions/{session_id}/agent-drafts/{draft_id}/cancel"
+)
+async def cancel_agent_draft(
+    request: Request,
+    session_id: str,
+    draft_id: str,
+    _payload: EmptyRequest | None = Body(default=None),
+) -> JSONResponse:
+    data = await _chat_service(request).cancel_agent_draft(
+        session_id, draft_id
+    )
+    return ok(request, data)
+
+
+@router.post(
+    "/sessions/{session_id}/agent-drafts/{draft_id}/continue",
+    response_model=None,
+)
+async def continue_agent_draft(
+    request: Request,
+    session_id: str,
+    draft_id: str,
+    _payload: EmptyRequest | None = Body(default=None),
+) -> Response:
+    try:
+        queue = await _chat_service(request).continue_agent_draft(
+            session_id,
+            draft_id,
+            request_id_of(request),
+        )
+    except ChatServiceError as exc:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+    return _sse_response(request, queue)
+
+
 @router.post("/sessions/{session_id}/task-drafts/{draft_id}/confirm")
 async def confirm_task_draft(
     request: Request,

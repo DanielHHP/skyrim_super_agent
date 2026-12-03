@@ -483,7 +483,8 @@ class MockAgentAdapter(AgentAdapter):
                 Path(__file__).resolve().parents[2]
                 if environment == "local"
                 else "/app"
-            )
+            ),
+            "SUPERAGENT_USER_GOAL": request.goal,
         }
         if request.mcp_server_url and request.mcp_token:
             env.update(
@@ -495,6 +496,9 @@ class MockAgentAdapter(AgentAdapter):
                     ),
                     "SUPERAGENT_MCP_DRAFT_ID": (
                         request.mcp_draft_id or ""
+                    ),
+                    "SUPERAGENT_MCP_DRAFT_TYPE": (
+                        request.mcp_draft_type or ""
                     ),
                 }
             )
@@ -687,6 +691,9 @@ class CodexAgentAdapter(AgentAdapter):
                     ),
                     "SUPERAGENT_MCP_DRAFT_ID": (
                         request.mcp_draft_id or ""
+                    ),
+                    "SUPERAGENT_MCP_DRAFT_TYPE": (
+                        request.mcp_draft_type or ""
                     ),
                 }
             )

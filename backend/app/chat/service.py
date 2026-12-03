@@ -11,9 +11,18 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.agents.drafts import AgentDraftService
+from app.agents.errors import AgentServiceError
+from app.agents.materials import (
+    PreparedAgentMaterials,
+    prepare_agent_materials,
+)
+from app.agents.service import AgentService
 from app.chat.errors import ChatServiceError
 from app.chat.stream import ChatDisplayQueue, ChatStreamEvent
-from app.connectors.service import ConnectorService
+from app.connectors.service import ConnectorService, PreparedConnectorRun
 from app.core.config import Settings
 from app.db.models import (
     ChatCliSessionRecord,
@@ -21,12 +30,15 @@ from app.db.models import (
     ChatRunRecord,
     ChatSessionRecord,
     ChatUsageRecord,
+    AgentRecord,
     TaskDraftRecord,
 )
 from app.mcp.drafts import DraftServiceError
 from app.mcp.grants import (
     CONTINUATION_TOOLS,
     DISCUSSION_TOOLS,
+    AGENT_CONTINUATION_TOOLS,
+    SUPER_DISCUSSION_TOOLS,
     McpGrantService,
     PreparedGrant,
 )
@@ -84,6 +96,8 @@ class ReservedChatRun:
     request_id: str | None = None
     external_snapshots: tuple[dict[str, Any], ...] = ()
     external_mcp_servers: tuple[ExternalMcpServerConfig, ...] = ()
+    draft_type: str | None = None
+    mcp_tools: tuple[str, ...] = ()
 
 
 @dataclass
@@ -263,12 +277,14 @@ class ChatService:
         session_factory: Any,
         mcp_platform: McpPlatform,
         connectors: ConnectorService,
+        agents: AgentService,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
         self.mcp_platform = mcp_platform
         self.connectors = connectors
+        self.agents = agents
         self.mcp_grants: McpGrantService = mcp_platform.grants
         self.identity = settings.chat_identity.strip()
         positive = {
@@ -301,30 +317,6 @@ class ChatService:
         self._save_failures_lock = threading.Lock()
         self._closing = False
 
-    def _current_adapter(self) -> str:
-        return self.runtime.config.default_adapter
-
-    def _current_environment(self) -> str:
-        return self.runtime.config.default_environment
-
-    def _current_model(self) -> str | None:
-        value = self.settings.chat_model_id
-        return value.strip() if value and value.strip() else None
-
-    def _session_config(self) -> dict[str, Any]:
-        return {
-            "agent_id": self.settings.chat_agent_id.strip(),
-            "adapter": self._current_adapter(),
-            "environment": self._current_environment(),
-            "model_id": self._current_model(),
-            "external_connector_ids": list(
-                self.connectors.chat_allowlist
-            ),
-            "required_external_connector_ids": list(
-                self.connectors.chat_required
-            ),
-        }
-
     async def ensure_recovered(self) -> None:
         if self._recovered:
             return
@@ -334,33 +326,32 @@ class ChatService:
             await asyncio.to_thread(self._recover_interrupted_sync)
             self._recovered = True
 
-    async def create_session(self) -> dict[str, Any]:
+    async def create_session(
+        self, agent_id: str | None = None
+    ) -> dict[str, Any]:
         await self.ensure_recovered()
-        session_id = str(uuid.uuid4())
-        workspace_ref = f"chat-sessions/{session_id}"
-        workspace = self.workspace_root / workspace_ref
+        selected_agent_id = (
+            agent_id or self.settings.chat_agent_id.strip()
+        )
         try:
-            await asyncio.to_thread(
-                workspace.mkdir, parents=True, exist_ok=False
-            )
-            record = await asyncio.to_thread(
-                self._create_session_sync,
-                session_id,
-                workspace_ref,
-            )
-        except Exception:
-            try:
-                await asyncio.to_thread(workspace.rmdir)
-            except OSError:
-                pass
-            raise
-        return self._session_payload(record)
+            return await self.agents.create_session(selected_agent_id)
+        except AgentServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
 
     async def list_sessions(self) -> dict[str, Any]:
         await self.ensure_recovered()
         await self._retry_failed_saves()
-        rows = await asyncio.to_thread(self._list_sessions_sync)
-        return {"sessions": [self._session_payload(row) for row in rows]}
+        rows, agents = await asyncio.to_thread(
+            self._list_sessions_sync
+        )
+        return {
+            "sessions": [
+                self._session_payload(row, agents.get(row.agent_id))
+                for row in rows
+            ]
+        }
 
     async def messages(self, session_id: str) -> dict[str, Any]:
         await self.ensure_recovered()
@@ -378,13 +369,13 @@ class ChatService:
     ) -> dict[str, Any]:
         await self.ensure_recovered()
         await asyncio.to_thread(self._load_session_sync, session_id)
-        if self.mcp_platform.drafts is None:
+        if self.mcp_platform.task_drafts is None:
             raise ChatServiceError(
                 503,
                 "MCP_UNAVAILABLE",
                 "task draft service is unavailable",
             )
-        return await self.mcp_platform.drafts.list_for_session(
+        return await self.mcp_platform.task_drafts.list_for_session(
             self.identity, session_id
         )
 
@@ -393,14 +384,14 @@ class ChatService:
     ) -> dict[str, Any]:
         await self.ensure_recovered()
         await asyncio.to_thread(self._load_session_sync, session_id)
-        if self.mcp_platform.drafts is None:
+        if self.mcp_platform.task_drafts is None:
             raise ChatServiceError(
                 503,
                 "MCP_UNAVAILABLE",
                 "task draft service is unavailable",
             )
         try:
-            return await self.mcp_platform.drafts.confirm(
+            return await self.mcp_platform.task_drafts.confirm(
                 self.identity, session_id, draft_id
             )
         except DraftServiceError as exc:
@@ -413,14 +404,14 @@ class ChatService:
     ) -> dict[str, Any]:
         await self.ensure_recovered()
         await asyncio.to_thread(self._load_session_sync, session_id)
-        if self.mcp_platform.drafts is None:
+        if self.mcp_platform.task_drafts is None:
             raise ChatServiceError(
                 503,
                 "MCP_UNAVAILABLE",
                 "task draft service is unavailable",
             )
         try:
-            return await self.mcp_platform.drafts.cancel(
+            return await self.mcp_platform.task_drafts.cancel(
                 self.identity, session_id, draft_id
             )
         except DraftServiceError as exc:
@@ -443,6 +434,20 @@ class ChatService:
                     "SAVE_FAILED",
                     "the previous reply is not saved; retry is still blocked",
                 )
+        if self.mcp_platform.task_drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "task draft service is unavailable",
+            )
+        try:
+            await self.mcp_platform.task_drafts.ready_for_continue(
+                self.identity, session_id, draft_id
+            )
+        except DraftServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
         content = (
             f"用户已确认任务草案 {draft_id}。"
             "请调用 create_task，并仅使用服务端保存的草案内容创建任务。"
@@ -453,9 +458,106 @@ class ChatService:
             content,
             request_id,
             draft_id,
+            "task",
         )
         queue = self._start_reserved_run(reserved)
         return queue
+
+    async def agent_drafts(self, session_id: str) -> dict[str, Any]:
+        await self.ensure_recovered()
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        if self.mcp_platform.agent_drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "Agent draft service is unavailable",
+            )
+        return await self.mcp_platform.agent_drafts.list_for_session(
+            self.identity, session_id
+        )
+
+    async def confirm_agent_draft(
+        self, session_id: str, draft_id: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        if self.mcp_platform.agent_drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "Agent draft service is unavailable",
+            )
+        try:
+            return await self.mcp_platform.agent_drafts.confirm(
+                self.identity, session_id, draft_id
+            )
+        except AgentServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
+
+    async def cancel_agent_draft(
+        self, session_id: str, draft_id: str
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        if self.mcp_platform.agent_drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "Agent draft service is unavailable",
+            )
+        try:
+            return await self.mcp_platform.agent_drafts.cancel(
+                self.identity, session_id, draft_id
+            )
+        except AgentServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
+
+    async def continue_agent_draft(
+        self,
+        session_id: str,
+        draft_id: str,
+        request_id: str | None = None,
+    ) -> ChatDisplayQueue:
+        await self.ensure_recovered()
+        await self._retry_failed_saves()
+        with self._save_failures_lock:
+            if session_id in self._save_failures:
+                raise ChatServiceError(
+                    409,
+                    "SAVE_FAILED",
+                    "the previous reply is not saved; retry is still blocked",
+                )
+        if self.mcp_platform.agent_drafts is None:
+            raise ChatServiceError(
+                503,
+                "MCP_UNAVAILABLE",
+                "Agent draft service is unavailable",
+            )
+        try:
+            await self.mcp_platform.agent_drafts.ready_for_continue(
+                self.identity, session_id, draft_id
+            )
+        except AgentServiceError as exc:
+            raise ChatServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
+        content = (
+            f"用户已确认数字员工草案 {draft_id}。"
+            "请调用 create_agent，并仅使用服务端保存的草案内容创建 Agent。"
+        )
+        reserved = await asyncio.to_thread(
+            self._reserve_run_sync,
+            session_id,
+            content,
+            request_id,
+            draft_id,
+            "agent",
+        )
+        return self._start_reserved_run(reserved)
 
     async def send_message(
         self,
@@ -601,7 +703,39 @@ class ChatService:
         result: RunResult | None = None
         snapshot: FinalSnapshot | None = None
         handle: RunHandle | None = None
+        materials: PreparedAgentMaterials | None = None
         try:
+            agent_snapshot = reserved.config_snapshot.get("agent")
+            if isinstance(agent_snapshot, dict):
+                try:
+                    with self.session_factory() as database:
+                        self.agents.assert_task_snapshot_authorized_sync(
+                            database,
+                            agent_snapshot,
+                            owner_identity=self.identity,
+                            require_standard=False,
+                        )
+                    materials = await asyncio.to_thread(
+                        prepare_agent_materials,
+                        workspace=reserved.workspace,
+                        run_key=reserved.run_id,
+                        snapshot=agent_snapshot,
+                        max_bytes=(
+                            self.settings.agent_material_max_bytes
+                        ),
+                    )
+                except AgentServiceError as exc:
+                    tracker.error_code = exc.code
+                    tracker.error_message = exc.message
+                    self._publish_chat_event(
+                        tracker,
+                        "error",
+                        {
+                            "code": tracker.error_code,
+                            "message": tracker.error_message,
+                        },
+                    )
+                    raise
             request = RunRequest(
                 goal=reserved.goal,
                 workspace=reserved.workspace,
@@ -616,11 +750,16 @@ class ChatService:
                 ),
                 mcp_token=reserved.mcp_token,
                 mcp_allowed_tools=(
-                    CONTINUATION_TOOLS
-                    if reserved.mcp_draft_id
-                    else DISCUSSION_TOOLS
+                    reserved.mcp_tools
+                    or DISCUSSION_TOOLS
                 ),
                 mcp_draft_id=reserved.mcp_draft_id,
+                mcp_draft_type=reserved.draft_type,
+                context_materials=(
+                    materials.context_materials
+                    if materials is not None
+                    else ()
+                ),
                 external_mcp_servers=reserved.external_mcp_servers,
                 request_id=reserved.request_id,
             )
@@ -809,7 +948,6 @@ class ChatService:
                     truncated=tracker.truncated,
                 )
         finally:
-            state.queue.close()
             self._cancel_requested.discard(reserved.run_id)
             self._displays.pop(reserved.run_id, None)
             try:
@@ -830,6 +968,18 @@ class ChatService:
                         await handle.release()
                     except Exception:
                         pass
+            if materials is not None:
+                try:
+                    await asyncio.to_thread(materials.cleanup)
+                except Exception as exc:
+                    chat_log.warning(
+                        "Agent material cleanup failed",
+                        extra={
+                            "chat_run_id": reserved.run_id,
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+            state.queue.close()
 
     async def _finish_saved_run(
         self,
@@ -1065,34 +1215,11 @@ class ChatService:
         )
         return sanitized
 
-    def _create_session_sync(
-        self, session_id: str, workspace_ref: str
-    ) -> ChatSessionRecord:
-        now = _utc_naive()
-        config = self._session_config()
-        record = ChatSessionRecord(
-            id=session_id,
-            owner_identity=self.identity,
-            agent_id=config["agent_id"],
-            adapter=config["adapter"],
-            environment=config["environment"],
-            model_id=config["model_id"],
-            title=DEFAULT_SESSION_TITLE,
-            workspace_ref=workspace_ref,
-            current_run_id=None,
-            status="idle",
-            block_reason=None,
-            config_snapshot=config,
-            created_at=now,
-            updated_at=now,
-        )
-        with self.session_factory.begin() as database:
-            database.add(record)
-        return record
-
-    def _list_sessions_sync(self) -> list[ChatSessionRecord]:
+    def _list_sessions_sync(
+        self,
+    ) -> tuple[list[ChatSessionRecord], dict[str, AgentRecord]]:
         with self.session_factory() as database:
-            return list(
+            records = list(
                 database.scalars(
                     select(ChatSessionRecord)
                     .where(
@@ -1104,6 +1231,16 @@ class ChatService:
                     )
                 )
             )
+            agent_ids = {record.agent_id for record in records}
+            agents = {
+                item.id: item
+                for item in database.scalars(
+                    select(AgentRecord).where(
+                        AgentRecord.id.in_(agent_ids)
+                    )
+                )
+            } if agent_ids else {}
+            return records, agents
 
     def _load_session_sync(self, session_id: str) -> ChatSessionRecord:
         with self.session_factory() as database:
@@ -1135,6 +1272,7 @@ class ChatService:
                 raise ChatServiceError(
                     404, "SESSION_NOT_FOUND", "chat session not found"
                 )
+            agent = database.get(AgentRecord, session.agent_id)
             messages = list(
                 database.scalars(
                     select(ChatMessageRecord)
@@ -1168,6 +1306,8 @@ class ChatService:
         ]
         return {
             "session_id": session.id,
+            "agent_id": session.agent_id,
+            "agent": self._agent_summary(agent),
             "title": session.title,
             "status": status,
             "error": self._session_error(session, status),
@@ -1180,7 +1320,11 @@ class ChatService:
         content: str,
         request_id: str | None = None,
         draft_id: str | None = None,
+        draft_type: str | None = None,
     ) -> ReservedChatRun:
+        if draft_id is not None and draft_type is None:
+            # Preserve the pre-12 task continuation helper contract.
+            draft_type = "task"
         run_id = str(uuid.uuid4())
         user_message_id = str(uuid.uuid4())
         assistant_message_id = str(uuid.uuid4())
@@ -1188,12 +1332,35 @@ class ChatService:
         conflict: ChatServiceError | None = None
         result: ReservedChatRun | None = None
         prepared_grant: PreparedGrant | None = None
+        mcp_tools: tuple[str, ...] = DISCUSSION_TOOLS
         with self.session_factory.begin() as database:
+            session_hint = database.scalar(
+                select(ChatSessionRecord).where(
+                    ChatSessionRecord.id == session_id,
+                    ChatSessionRecord.owner_identity == self.identity,
+                )
+            )
+            if session_hint is None:
+                raise ChatServiceError(
+                    404, "SESSION_NOT_FOUND", "chat session not found"
+                )
+            try:
+                agent = self.agents.read_active_agent_sync(
+                    database,
+                    session_hint.agent_id,
+                    owner_identity=self.identity,
+                    for_update=True,
+                )
+            except AgentServiceError as exc:
+                raise ChatServiceError(
+                    exc.status_code, exc.code, exc.message
+                ) from exc
             session = database.scalar(
                 select(ChatSessionRecord)
                 .where(
                     ChatSessionRecord.id == session_id,
                     ChatSessionRecord.owner_identity == self.identity,
+                    ChatSessionRecord.agent_id == agent.id,
                 )
                 .with_for_update()
             )
@@ -1202,7 +1369,8 @@ class ChatService:
                     404, "SESSION_NOT_FOUND", "chat session not found"
                 )
             draft: TaskDraftRecord | None = None
-            if draft_id is not None:
+            agent_draft = None
+            if draft_id is not None and draft_type == "task":
                 draft = database.scalar(
                     select(TaskDraftRecord)
                     .where(
@@ -1234,28 +1402,150 @@ class ChatService:
                         "DRAFT_NOT_READY",
                         "task draft has not been confirmed",
                     )
-            current_config = self._session_config()
+                elif draft.assignee_snapshot:
+                    try:
+                        self.agents.validate_snapshot_current_sync(
+                            database,
+                            draft.assignee_snapshot,
+                            owner_identity=self.identity,
+                            purpose="task",
+                        )
+                    except AgentServiceError as exc:
+                        conflict = ChatServiceError(
+                            409, "DRAFT_STALE", exc.message
+                        )
+            elif draft_id is not None and draft_type == "agent":
+                from app.db.models import AgentDraftRecord
+
+                agent_draft = database.scalar(
+                    select(AgentDraftRecord)
+                    .where(
+                        AgentDraftRecord.id == draft_id,
+                        AgentDraftRecord.owner_identity == self.identity,
+                        AgentDraftRecord.initiator_agent_id == agent.id,
+                        AgentDraftRecord.session_id == session_id,
+                    )
+                    .with_for_update()
+                )
+                if agent_draft is None:
+                    raise ChatServiceError(
+                        404, "DRAFT_NOT_FOUND", "Agent draft not found"
+                    )
+                if agent_draft.status == "consumed":
+                    conflict = ChatServiceError(
+                        409,
+                        "DRAFT_CONSUMED",
+                        "Agent draft was already consumed",
+                    )
+                elif agent_draft.expires_at <= now:
+                    agent_draft.status = "expired"
+                    agent_draft.updated_at = now
+                    conflict = ChatServiceError(
+                        409, "DRAFT_EXPIRED", "Agent draft has expired"
+                    )
+                elif agent_draft.status != "confirmed":
+                    conflict = ChatServiceError(
+                        409,
+                        "DRAFT_NOT_READY",
+                        "Agent draft has not been confirmed",
+                    )
+                elif self.mcp_platform.agent_drafts is not None:
+                    try:
+                        self.mcp_platform.agent_drafts.validate_confirmed_draft_sync(
+                            database, agent_draft
+                        )
+                    except AgentServiceError as exc:
+                        conflict = ChatServiceError(
+                            409, "DRAFT_STALE", exc.message
+                        )
+            elif draft_id is not None:
+                raise ChatServiceError(
+                    422,
+                    "INVALID_DRAFT_TYPE",
+                    "the draft type is invalid",
+                )
+
+            try:
+                agent_snapshot = self.agents.snapshot_for_agent_sync(
+                    database,
+                    agent.id,
+                    owner_identity=self.identity,
+                    purpose="chat",
+                )
+            except AgentServiceError as exc:
+                conflict = ChatServiceError(
+                    exc.status_code, exc.code, exc.message
+                )
+                agent_snapshot = {}
+            execution = agent_snapshot.get("execution") or {}
+            current_config = {
+                "agent_id": agent.id,
+                "agent_revision": agent.agent_revision,
+                "adapter": execution.get("adapter"),
+                "environment": execution.get("environment"),
+                "model_id": execution.get("model_id"),
+                "execution_config_ref": execution.get("ref"),
+                "agent": agent_snapshot,
+            }
             stored_config = session.config_snapshot or {}
             if conflict is not None:
                 pass
-            elif any(
-                stored_config.get(
-                    key,
-                    []
-                    if key in {
-                        "external_connector_ids",
-                        "required_external_connector_ids",
-                    }
-                    else None,
+            elif session.status != "idle":
+                conflict = ChatServiceError(
+                    409,
+                    (
+                        "AGENT_BUSY"
+                        if draft_type is not None
+                        and session.status == "running"
+                        else "SESSION_BUSY"
+                        if session.status == "running"
+                        else "SESSION_BLOCKED"
+                    ),
+                    "this chat cannot accept another message",
                 )
-                != current_config.get(key)
+            elif session.current_run_id is not None:
+                conflict = ChatServiceError(
+                    409,
+                    "AGENT_BUSY"
+                    if draft_type is not None
+                    else "SESSION_BUSY",
+                    "this chat already has an active run",
+                )
+            elif database.scalar(
+                select(ChatRunRecord.id)
+                .join(
+                    ChatSessionRecord,
+                    ChatSessionRecord.id == ChatRunRecord.session_id,
+                )
+                .where(
+                    ChatSessionRecord.agent_id == agent.id,
+                    ChatRunRecord.status.in_(
+                        ["pending", "running"]
+                    ),
+                )
+                .limit(1)
+            ) is not None:
+                conflict = ChatServiceError(
+                    409,
+                    "AGENT_BUSY",
+                    "another Session for this Agent is already running",
+                )
+            elif (
+                draft_type is not None
+                and session.id != agent.current_session_id
+            ):
+                conflict = ChatServiceError(
+                    409,
+                    "SESSION_NOT_CURRENT",
+                    "select this Session again before continuing",
+                )
+            elif any(
+                stored_config.get(key) != current_config.get(key)
                 for key in (
                     "agent_id",
                     "adapter",
                     "environment",
                     "model_id",
-                    "external_connector_ids",
-                    "required_external_connector_ids",
                 )
             ):
                 session.status = "blocked"
@@ -1267,19 +1557,6 @@ class ChatService:
                     "SESSION_CONFIG_CHANGED",
                     "this chat cannot continue with the new Agent configuration",
                 )
-            elif session.status != "idle":
-                conflict = ChatServiceError(
-                    409,
-                    "SESSION_BUSY"
-                    if session.status == "running"
-                    else "SESSION_BLOCKED",
-                    "this chat cannot accept another message",
-                )
-            elif session.current_run_id is not None:
-                conflict = ChatServiceError(
-                    409, "SESSION_BUSY", "this chat already has an active run"
-                )
-
             workspace = self.workspace_root / session.workspace_ref
             if conflict is None and not workspace.is_dir():
                 session.status = "blocked"
@@ -1320,9 +1597,45 @@ class ChatService:
                         "this chat has no resumable CLI session",
                     )
                 else:
-                    external_run = self.connectors.prepare_chat_sync(
-                        database, self.identity
+                    bindings = list(
+                        agent_snapshot.get("connector_bindings") or []
                     )
+                    try:
+                        if bindings:
+                            external_run = (
+                                self.connectors.prepare_chat_for_agent_sync(
+                                    database,
+                                    self.identity,
+                                    bindings,
+                                )
+                            )
+                        elif (
+                            agent.id
+                            == self.settings.chat_agent_id.strip()
+                        ):
+                            # Existing teaching Agents keep the pre-12
+                            # server-level Connector policy.
+                            external_run = (
+                                self.connectors.prepare_chat_sync(
+                                    database, self.identity
+                                )
+                            )
+                        else:
+                            external_run = PreparedConnectorRun((), ())
+                    except Exception as exc:
+                        raise ChatServiceError(
+                            409,
+                            getattr(
+                                exc,
+                                "code",
+                                "CONNECTOR_UNAVAILABLE",
+                            ),
+                            getattr(
+                                exc,
+                                "message",
+                                "an Agent Connector is unavailable",
+                            ),
+                        ) from exc
                     user_message = ChatMessageRecord(
                         id=user_message_id,
                         session_id=session_id,
@@ -1347,15 +1660,33 @@ class ChatService:
                         error_message=None,
                         created_at=now + timedelta(microseconds=1),
                     )
+                    interaction = (
+                        "task_draft_continuation"
+                        if draft_type == "task"
+                        else "agent_draft_continuation"
+                        if draft_type == "agent"
+                        else "discussion"
+                    )
                     run_snapshot = {
-                        **current_config,
-                        "workspace_ref": session.workspace_ref,
-                        "interaction": (
-                            "task_draft_continuation"
-                            if draft_id
-                            else "discussion"
+                        "agent_id": agent.id,
+                        "agent_kind": agent.kind,
+                        "agent_revision": agent.agent_revision,
+                        "adapter": current_config["adapter"],
+                        "environment": current_config["environment"],
+                        "model_id": current_config["model_id"],
+                        "execution_config_ref": (
+                            current_config["execution_config_ref"]
                         ),
-                        "task_draft_id": draft_id,
+                        "agent": agent_snapshot,
+                        "workspace_ref": session.workspace_ref,
+                        "interaction": interaction,
+                        "task_draft_id": (
+                            draft_id if draft_type == "task" else None
+                        ),
+                        "agent_draft_id": (
+                            draft_id if draft_type == "agent" else None
+                        ),
+                        "draft_type": draft_type,
                         "external_connectors": list(
                             external_run.snapshots
                         ),
@@ -1390,6 +1721,14 @@ class ChatService:
                             .strip()[:40]
                             or DEFAULT_SESSION_TITLE
                         )
+                    if draft_type == "task":
+                        mcp_tools = CONTINUATION_TOOLS
+                    elif draft_type == "agent":
+                        mcp_tools = AGENT_CONTINUATION_TOOLS
+                    elif agent.kind == "super":
+                        mcp_tools = SUPER_DISCUSSION_TOOLS
+                    else:
+                        mcp_tools = DISCUSSION_TOOLS
                     result = ReservedChatRun(
                         session_id=session_id,
                         run_id=run_id,
@@ -1400,6 +1739,8 @@ class ChatService:
                         session_ref=session_ref,
                         config_snapshot=run_snapshot,
                         mcp_draft_id=draft_id,
+                        draft_type=draft_type,
+                        mcp_tools=mcp_tools,
                         request_id=request_id,
                         external_snapshots=external_run.snapshots,
                         external_mcp_servers=external_run.servers,
@@ -1411,11 +1752,8 @@ class ChatService:
                         session_id=session_id,
                         chat_run_id=run_id,
                         draft_id=draft_id,
-                        allowed_tools=(
-                            CONTINUATION_TOOLS
-                            if draft_id
-                            else DISCUSSION_TOOLS
-                        ),
+                        draft_type=draft_type,
+                        allowed_tools=mcp_tools,
                     )
         if conflict is not None:
             raise conflict
@@ -1438,6 +1776,8 @@ class ChatService:
             config_snapshot=result.config_snapshot,
             mcp_token=prepared_grant.token,
             mcp_draft_id=result.mcp_draft_id,
+            draft_type=result.draft_type,
+            mcp_tools=result.mcp_tools,
             request_id=result.request_id,
             external_snapshots=result.external_snapshots,
             external_mcp_servers=result.external_mcp_servers,
@@ -1622,16 +1962,34 @@ class ChatService:
                 session.current_run_id = None
                 session.updated_at = now
 
-    def _session_payload(self, session: ChatSessionRecord) -> dict[str, Any]:
+    def _session_payload(
+        self,
+        session: ChatSessionRecord,
+        agent: AgentRecord | None = None,
+    ) -> dict[str, Any]:
         with self._save_failures_lock:
             marker = self._save_failures.get(session.id)
         status = "save_failed" if marker else session.status
         return {
             "session_id": session.id,
+            "agent_id": session.agent_id,
+            "agent": self._agent_summary(agent),
             "title": session.title,
             "status": status,
             "updated_at": _iso_utc(session.updated_at),
             "error": self._session_error(session, status),
+        }
+
+    @staticmethod
+    def _agent_summary(agent: AgentRecord | None) -> dict[str, Any] | None:
+        if agent is None:
+            return None
+        return {
+            "agent_id": agent.id,
+            "kind": agent.kind,
+            "name": agent.name,
+            "avatar": agent.avatar,
+            "status": agent.status,
         }
 
     @staticmethod

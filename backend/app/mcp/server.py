@@ -21,6 +21,9 @@ from mcp_types import (
     TextContent,
 )
 
+from app.agents.drafts import AgentDraftService
+from app.agents.errors import AgentServiceError
+from app.agents.service import AgentService
 from app.core.config import Settings
 from app.mcp.drafts import DraftServiceError, TaskDraftService
 from app.mcp.grants import (
@@ -125,14 +128,25 @@ class McpPlatform:
         self.settings = settings
         self.grants = grants
         self.tasks: TaskService | None = None
-        self.drafts: TaskDraftService | None = None
+        self.agents: AgentService | None = None
+        self.task_drafts: TaskDraftService | None = None
+        self.agent_drafts: AgentDraftService | None = None
 
-    def bind(self, tasks: TaskService) -> None:
+    def bind(self, tasks: TaskService, agents: AgentService) -> None:
         self.tasks = tasks
-        self.drafts = TaskDraftService(
+        self.agents = agents
+        self.task_drafts = TaskDraftService(
             settings=self.settings,
             session_factory=tasks.session_factory,
             task_service=tasks,
+            agent_service=agents,
+        )
+        # Backward-compatible accessor for the pre-12 task draft service.
+        self.drafts = self.task_drafts
+        self.agent_drafts = AgentDraftService(
+            settings=self.settings,
+            session_factory=tasks.session_factory,
+            agents=agents,
         )
 
     async def prepare_task(
@@ -143,23 +157,73 @@ class McpPlatform:
         goal: str,
         acceptance_criteria: str,
         input_template_id: str | None,
+        assignee_agent_id: str | None,
     ) -> dict[str, Any]:
-        if self.drafts is None:
+        if self.task_drafts is None:
             raise RuntimeError("task draft service is not bound")
-        return await self.drafts.prepare(
+        return await self.task_drafts.prepare(
             grant,
             title=title,
             goal=goal,
             acceptance_criteria=acceptance_criteria,
             input_template_id=input_template_id,
+            assignee_agent_id=assignee_agent_id,
         )
 
     async def create_task(
         self, grant: ActiveGrant, draft_id: str
     ) -> dict[str, Any]:
-        if self.drafts is None:
+        if self.task_drafts is None:
             raise RuntimeError("task draft service is not bound")
-        return await self.drafts.create_task(grant, draft_id)
+        return await self.task_drafts.create_task(grant, draft_id)
+
+    async def list_agents(
+        self, grant: ActiveGrant
+    ) -> dict[str, Any]:
+        if self.agents is None:
+            raise RuntimeError("Agent service is not bound")
+        agent = await self.agents.get(grant.agent_id)
+        if agent["kind"] != "super":
+            raise AgentServiceError(
+                403,
+                "SUPER_AGENT_REQUIRED",
+                "only SuperAgent can list member Agents through MCP",
+            )
+        return await self.agents.list()
+
+    async def prepare_agent(
+        self,
+        grant: ActiveGrant,
+        *,
+        name: str,
+        role_description: str,
+        personality: str,
+        avatar: str | None,
+        model_mode: str,
+        execution_config_ref: str | None,
+        skill_ids: list[str],
+        connector_bindings: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        if self.agent_drafts is None:
+            raise RuntimeError("Agent draft service is not bound")
+        return await self.agent_drafts.prepare(
+            grant,
+            name=name,
+            role_description=role_description,
+            personality=personality,
+            avatar=avatar,
+            model_mode=model_mode,
+            execution_config_ref=execution_config_ref,
+            skill_ids=skill_ids,
+            connector_bindings=connector_bindings,
+        )
+
+    async def create_agent(
+        self, grant: ActiveGrant, draft_id: str
+    ) -> dict[str, Any]:
+        if self.agent_drafts is None:
+            raise RuntimeError("Agent draft service is not bound")
+        return await self.agent_drafts.create_agent(grant, draft_id)
 
     async def list_tasks(
         self,
@@ -198,6 +262,8 @@ class McpPlatform:
             "acceptance_criteria": detail["acceptance_criteria"],
             "status": detail["status"],
             "review_status": detail["review_status"],
+            "assignee_agent_id": detail.get("assignee_agent_id"),
+            "assignee_name": detail.get("assignee_name"),
             "result": run.get("result"),
             "error": run.get("error"),
             "created_at": detail["created_at"],
@@ -221,10 +287,10 @@ def create_mcp_server(
         name=settings.mcp_server_name,
         title="SuperAgent Task MCP",
         description=(
-            "Prepare a task draft for explicit user confirmation and, "
-            "in a continuation run, create the confirmed task."
+            "Prepare confirmed Agent and task drafts. SuperAgent can also "
+            "list Agents and propose a member Agent."
         ),
-        version="10.0.0",
+        version="12.0.0",
         token_verifier=grants,
         auth=auth,
         middleware=[GrantToolFilter(grants)],
@@ -242,6 +308,7 @@ def create_mcp_server(
         goal: str,
         acceptance_criteria: str = "",
         input_template_id: str | None = None,
+        assignee_agent_id: str | None = None,
         ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
         async def operation(grant: ActiveGrant) -> dict[str, Any]:
@@ -251,10 +318,81 @@ def create_mcp_server(
                 goal=goal,
                 acceptance_criteria=acceptance_criteria,
                 input_template_id=input_template_id,
+                assignee_agent_id=assignee_agent_id,
             )
 
         return await _audited_call(
             ctx, grants, "prepare_task", operation
+        )
+
+    @server.tool(
+        name="list_agents",
+        description=(
+            "List safe summaries of the current identity's active Agents. "
+            "Use this before proposing a duplicate member Agent."
+        ),
+    )
+    async def list_agents(
+        ctx: Context[Any, Any] | None = None,
+    ) -> dict[str, Any]:
+        async def operation(grant: ActiveGrant) -> dict[str, Any]:
+            return await platform.list_agents(grant)
+
+        return await _audited_call(
+            ctx, grants, "list_agents", operation
+        )
+
+    @server.tool(
+        name="prepare_agent",
+        description=(
+            "Create a member Agent draft for explicit user confirmation. "
+            "This does not create the Agent."
+        ),
+    )
+    async def prepare_agent(
+        name: str,
+        role_description: str = "",
+        personality: str = "",
+        avatar: str | None = None,
+        model_mode: str = "default",
+        execution_config_ref: str | None = None,
+        skill_ids: list[str] | None = None,
+        connector_bindings: list[dict[str, Any]] | None = None,
+        ctx: Context[Any, Any] | None = None,
+    ) -> dict[str, Any]:
+        async def operation(grant: ActiveGrant) -> dict[str, Any]:
+            return await platform.prepare_agent(
+                grant,
+                name=name,
+                role_description=role_description,
+                personality=personality,
+                avatar=avatar,
+                model_mode=model_mode,
+                execution_config_ref=execution_config_ref,
+                skill_ids=skill_ids or [],
+                connector_bindings=connector_bindings or [],
+            )
+
+        return await _audited_call(
+            ctx, grants, "prepare_agent", operation
+        )
+
+    @server.tool(
+        name="create_agent",
+        description=(
+            "Create the single member Agent bound to this confirmed "
+            "continuation grant. Repeated calls are idempotent."
+        ),
+    )
+    async def create_agent(
+        draft_id: str,
+        ctx: Context[Any, Any] | None = None,
+    ) -> dict[str, Any]:
+        async def operation(grant: ActiveGrant) -> dict[str, Any]:
+            return await platform.create_agent(grant, draft_id)
+
+        return await _audited_call(
+            ctx, grants, "create_agent", operation
         )
 
     @server.tool(
@@ -338,7 +476,11 @@ async def _audited_call(
         raise ToolError("TOOL_NOT_ALLOWED")
     try:
         result = await operation(grant)
-    except (TaskServiceError, DraftServiceError) as exc:
+    except (
+        AgentServiceError,
+        TaskServiceError,
+        DraftServiceError,
+    ) as exc:
         grants.audit(
             grant,
             tool_name=tool_name,

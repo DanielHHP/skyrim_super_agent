@@ -557,7 +557,7 @@ def test_drafts_are_session_scoped_and_busy_continue_creates_no_run(client):
         json={},
     )
     assert busy.status_code == 409
-    assert busy.json()["code"] == "SESSION_BUSY"
+    assert busy.json()["code"] == "AGENT_BUSY"
     with service.session_factory() as database:
         count_after = len(
             list(

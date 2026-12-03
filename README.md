@@ -3,7 +3,8 @@
 SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路、第
 06 节插件化 CLI Runtime、第 07 节 Chat、第 08 节任务调度与 Watchdog、
 第 09 节 Automation，以及第 10 节平台 MCP、任务草案确认与 Skill 管理。
-第 11 节在此基础上增加外部 Streamable HTTP MCP Connector 管理：
+第 11 节增加外部 Streamable HTTP MCP Connector；第 12 节增加可管理的
+普通 Agent、SuperAgent、多 Session、Skill 绑定、运行快照和成员草案：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
@@ -11,6 +12,8 @@ Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
 Automation 控制面 -> Scheduler -> 同一事务创建 queued Task
 Chat 讨论轮/继续轮 -> 短期 MCP 授权 -> Streamable HTTP MCP -> 草案/任务事务
+Agent 控制面 -> Agent 行锁与配置快照 -> Chat / Task Runtime
+SuperAgent -> prepare_agent -> 员工确认 -> create_agent -> Agent + 首个 Session
 ```
 
 工作台已提供真实会话创建、消息保存、流式回复、停止和刷新历史。会话、消息、
@@ -32,7 +35,8 @@ Worker 或任务队列。
 任务详情工具；员工在页面明确确认草案后，才由一轮新的 Chat Run 获得只绑定
 该草案的 `create_task` 权限。任务创建、草案消费和会话来源关联在同一 MySQL
 事务提交。Skill 页面提供文本工作说明的创建、查看、编辑和软删除，本课不会
-把 Skill 自动加载到 Agent。
+执行其中的命令。第 12 节开始把绑定 Skill 作为只读文本文件放入本次运行目录，
+并向 CLI 提供索引；这只证明资料已准备，不证明真实模型遵循。
 
 ## 技术栈
 
@@ -43,6 +47,51 @@ Worker 或任务队列。
 - pytest、Vitest、Testing Library
 - Docker Compose、Nginx
 - 后端使用 `uv` 和 `uv.lock`；前端使用 npm 和 `package-lock.json`
+
+## Agent 与 SuperAgent（第 12 节）
+
+迁移到 `0007` 后，旧的固定教学 Agent 保留原 ID 并迁移为 `standard` Agent；
+已有 Session、消息、Chat Run、CLI Session 引用、Task 来源和工作区引用不重建。
+每个服务端教学身份幂等获得一个不可删除的 `super` Agent。`materials/` 不被
+迁移逻辑修改。
+
+页面顶部“Agent”入口提供真实列表、创建、详情/编辑和普通 Agent 软删除。
+“打开聊天”进入该 Agent 的当前 Session，也可查看或新建该 Agent 下的历史
+Session。新 Session 明确不自动继承其他 Session 的对话或 CLI 上下文。
+
+| 方法与路径 | 功能 |
+| --- | --- |
+| `GET/POST /api/v1/agents` | 列表与创建普通 Agent |
+| `GET/PUT/DELETE /api/v1/agents/{id}` | 详情、更新与软删除 |
+| `GET/POST /api/v1/agents/{id}/sessions` | 列出或创建平台 Session |
+| `POST /api/v1/agents/{id}/sessions/{session_id}/select` | 切换当前 Session |
+| `GET /api/v1/chat/sessions/{id}/agent-drafts` | SuperAgent 成员草案 |
+| `POST .../agent-drafts/{draft_id}/confirm` | 员工确认，不创建 Agent |
+| `POST .../agent-drafts/{draft_id}/continue` | 继续 Chat，经 MCP 创建 Agent |
+
+普通 Agent 只能选择服务端已知的模型模式/执行配置、当前身份可见 Skill 和
+允许的 Connector 工具范围。SuperAgent 的名称和协调职责固定，但可调整头像、
+模型和 Skill。普通 Agent 有 Chat/Task 运行、排队或清理未确认时不能删除。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `AGENT_DRAFT_TTL_SECONDS` | `1800` | 成员草案有效期 |
+| `AGENT_MAX_NAME_CHARS` | `200` | Agent 名称上限 |
+| `AGENT_MAX_ROLE_BYTES` | `8192` | 角色说明 UTF-8 上限 |
+| `AGENT_MAX_PERSONALITY_BYTES` | `8192` | 性格说明 UTF-8 上限 |
+| `AGENT_MAX_SKILLS` | `20` | 单个 Agent 的 Skill 上限 |
+| `AGENT_MAX_PER_OWNER` | `50` | 单身份普通 Agent 上限 |
+| `AGENT_ALLOWED_EXECUTION_CONFIGS` | 空 | 追加允许的 `adapter:environment[:model]` |
+| `AGENT_MATERIAL_MAX_BYTES` | `2097152` | 单个生成文件上限 |
+
+一次 Chat/Task 运行保存当时的角色、性格、Skill 内容、Connector 配置和执行
+配置。任务草案展示拟分派 Agent；确认后该 Agent 或 Skill/Connector 发生变化
+会返回 `409/DRAFT_STALE`，需要重新提案。Task 已创建后，后续编辑 Agent 不
+改变快照；执行前仍复核当前 Skill/Connector 权限，撤权会阻止启动。
+
+本次未实现账号与企业 SSO、自动长期记忆、复杂多 Agent 编排、智能模型路由、
+多机调度、自动发布，也不声称真实模型一定遵循 Skill。Mock 只证明控制面和
+MCP 协议。
 
 ## 本地开发
 
@@ -128,6 +177,10 @@ Chat 到真实 Task 链接、Skill CRUD/软删除和前端草案/Skill 页面。
 第 11 节测试另使用本地只读 MCP Server 验证无认证/个人令牌、真实
 `initialize` 与 `tools/list`、工具允许列表、Chat/Task 注入、调用事件、
 凭据密文和配置/凭据版本失效。
+第 12 节测试覆盖旧 Agent 映射与 SuperAgent 唯一约束、Agent CRUD/归属和
+软删除、Agent 跨 Session 单轮锁、角色与 Skill 文件实际进入 Mock 请求并清理、
+SuperAgent 成员草案确认前后差异、MCP 创建幂等、任务分派 Agent、草案变更返回
+`DRAFT_STALE`、队列任务阻止删除，以及 Agent 管理页面。
 
 ## Docker Compose
 
@@ -431,11 +484,12 @@ Mock 输出仍明确标记测试数据；它证明协议、授权和事务链路
 
 ### Skill 管理
 
-“Skill”页面提供真实 MySQL CRUD、加载与错误状态。名称最多 200 字符，描述
+“Skill”页面提供真实 MySQL CRUD。名称最多 200 字符，描述
 最多 1,000 字符，内容必填且最多 200 KiB；身份由服务端决定。删除为软删除，
 列表和详情不再展示。内容按纯文本显示，不渲染或执行 HTML/脚本；保存不会执行
-命令、安装依赖、注入系统提示或自动加载到 Agent。版本、审批、团队/公司分层、
-附件和运行时分发属于后续课程。
+命令或安装依赖。第 12 节只在 Agent 显式绑定后，把 Skill 文本准备为单次运行的
+受控工作资料；不保证真实模型读取或遵循。版本、审批、团队/公司分层和附件仍
+属于后续课程。
 
 ### 配置
 
@@ -452,9 +506,10 @@ Mock 输出仍明确标记测试数据；它证明协议、授权和事务链路
 | `SKILL_MAX_DESCRIPTION_CHARS` | `1000` | Skill 描述字符上限 |
 | `SKILL_MAX_CONTENT_BYTES` | `204800` | Skill 内容 UTF-8 上限 |
 
-第 10 节迁移为 `0005`。启动顺序仍是先 `alembic upgrade head`，再启动单实例
+第 12 节迁移到 `0007`。启动顺序仍是先 `alembic upgrade head`，再启动单实例
 后端和前端。Compose 使用阿里云 PyPI 镜像构建后端；目前未拉取 GHCR 镜像，
-后续如使用则遵循项目决策中的南京大学镜像入口和固定版本标签要求。
+后续如使用则遵循项目决策中的南京大学镜像入口
+`https://ghcr.nju.edu.cn` 和固定版本标签要求。
 
 ## 外部 Connector（第 11 节）
 

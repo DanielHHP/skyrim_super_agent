@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -40,6 +41,260 @@ class SystemMetadata(Base):
     )
 
 
+class AgentRecord(Base):
+    __tablename__ = "agents"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('standard', 'super')",
+            name="ck_agents_kind",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'deleted')",
+            name="ck_agents_status",
+        ),
+        CheckConstraint(
+            "model_mode IN ('default', 'pinned')",
+            name="ck_agents_model_mode",
+        ),
+        CheckConstraint(
+            "agent_revision > 0",
+            name="ck_agents_revision",
+        ),
+        UniqueConstraint(
+            "super_owner_key",
+            name="uq_agents_one_super_per_owner",
+        ),
+        Index(
+            "ix_agents_owner_updated",
+            "owner_identity",
+            "updated_at",
+            "id",
+        ),
+        Index("ix_agents_current_session", "current_session_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="standard"
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role_description: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    personality: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    avatar: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+    model_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="default"
+    )
+    execution_config_ref: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    connector_bindings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active"
+    )
+    agent_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    current_session_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    super_owner_key: Mapped[str | None] = mapped_column(
+        String(128),
+        Computed(
+            "CASE WHEN kind = 'super' AND deleted_at IS NULL "
+            "THEN owner_identity ELSE NULL END",
+            persisted=True,
+        ),
+        nullable=True,
+    )
+    deleted_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class AgentSkillRecord(Base):
+    __tablename__ = "agent_skills"
+    __table_args__ = (
+        UniqueConstraint(
+            "agent_id",
+            "skill_id",
+            name="uq_agent_skills_agent_skill",
+        ),
+        UniqueConstraint(
+            "agent_id",
+            "position",
+            name="uq_agent_skills_agent_position",
+        ),
+        Index("ix_agent_skills_skill", "skill_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    skill_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("skills.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class AgentDraftRecord(Base):
+    __tablename__ = "agent_drafts"
+    __table_args__ = (
+        UniqueConstraint(
+            "created_agent_id",
+            name="uq_agent_drafts_created_agent",
+        ),
+        CheckConstraint(
+            "draft_type = 'agent'",
+            name="ck_agent_drafts_type",
+        ),
+        CheckConstraint(
+            "model_mode IN ('default', 'pinned')",
+            name="ck_agent_drafts_model_mode",
+        ),
+        CheckConstraint(
+            "status IN "
+            "('pending', 'confirmed', 'consumed', 'cancelled', 'expired')",
+            name="ck_agent_drafts_status",
+        ),
+        Index(
+            "ix_agent_drafts_session_created",
+            "session_id",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "ix_agent_drafts_source_run",
+            "source_chat_run_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    draft_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="agent"
+    )
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    initiator_agent_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_chat_run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("chat_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    consuming_chat_run_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("chat_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role_description: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    personality: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    avatar: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+    model_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="default"
+    )
+    execution_config_ref: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    skill_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    skill_snapshots: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    connector_bindings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    connector_snapshots: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending"
+    )
+    confirmed_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    created_agent_id: Mapped[str | None] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_session_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class ChatSessionRecord(Base):
     __tablename__ = "chat_sessions"
     __table_args__ = (
@@ -53,7 +308,11 @@ class ChatSessionRecord(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     owner_identity: Mapped[str] = mapped_column(String(128), nullable=False)
-    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    agent_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     adapter: Mapped[str] = mapped_column(String(64), nullable=False)
     environment: Mapped[str] = mapped_column(String(64), nullable=False)
     model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -260,6 +519,12 @@ class TaskRecord(Base):
         Index("ix_tasks_status_created", "status", "created_at", "id"),
         Index("ix_tasks_source_session", "source_session_id"),
         Index("ix_tasks_source_draft", "source_draft_id"),
+        Index(
+            "ix_tasks_assignee_created",
+            "assignee_agent_id",
+            "created_at",
+            "id",
+        ),
         Index("ix_tasks_parent", "parent_task_id"),
     )
 
@@ -279,6 +544,11 @@ class TaskRecord(Base):
     )
     source_draft_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True
+    )
+    assignee_agent_id: Mapped[str | None] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=True,
     )
     input_template_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True
@@ -693,6 +963,20 @@ class TaskDraftRecord(Base):
     input_template_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True
     )
+    assignee_agent_id: Mapped[str | None] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    assignee_agent_revision: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    assignee_name: Mapped[str | None] = mapped_column(
+        String(200), nullable=True
+    )
+    assignee_snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
+    )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending"
     )
@@ -757,8 +1041,10 @@ class McpGrantRecord(Base):
     )
     draft_id: Mapped[str | None] = mapped_column(
         String(36),
-        ForeignKey("task_drafts.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    draft_type: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
     )
     allowed_tools: Mapped[list[str]] = mapped_column(
         JSON, nullable=False

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.agents.service import AgentService
 from app.api.errors import register_error_handlers
 from app.api.router import api_router
 from app.automation.service import AutomationService
@@ -35,6 +36,11 @@ async def lifespan(app: FastAPI):
         settings=settings,
         session_factory=get_session_factory(),
     )
+    agent_service = AgentService(
+        settings=settings,
+        runtime=runtime,
+        session_factory=get_session_factory(),
+    )
     try:
         await asyncio.to_thread(mcp_platform.grants.revoke_all)
     except Exception as exc:
@@ -48,14 +54,16 @@ async def lifespan(app: FastAPI):
         session_factory=get_session_factory(),
         mcp_platform=mcp_platform,
         connectors=connector_service,
+        agents=agent_service,
     )
     task_service = TaskService(
         settings=settings,
         runtime=runtime,
         session_factory=get_session_factory(),
         connectors=connector_service,
+        agents=agent_service,
     )
-    mcp_platform.bind(task_service)
+    mcp_platform.bind(task_service, agent_service)
     skill_service = SkillService(
         settings=settings,
         session_factory=get_session_factory(),
@@ -71,6 +79,14 @@ async def lifespan(app: FastAPI):
     app.state.automation_service = automation_service
     app.state.skill_service = skill_service
     app.state.connector_service = connector_service
+    app.state.agent_service = agent_service
+    try:
+        await agent_service.ensure_super_agent()
+    except Exception as exc:
+        mcp_log.warning(
+            "SuperAgent initialization deferred",
+            extra={"error_type": type(exc).__name__},
+        )
     await task_service.start()
     await automation_service.start()
     async with app.state.mcp_session_manager.run():

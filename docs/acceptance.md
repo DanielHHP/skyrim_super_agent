@@ -1,6 +1,68 @@
 # 验收报告
 
-验收日期：2026-12-02（第 10 节）；历史记录保留原验收日期
+验收日期：2026-12-03（第 12 节）；历史记录保留原验收日期
+
+## 第 12 节：Agent、SuperAgent、Skill 与任务分派
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `python -m compileall -q app migrations tests` | 通过 |
+| Alembic 一致性 | `alembic check` | `No new upgrade operations detected.` |
+| 空库升级/降级/再升级 | `pytest -q tests/test_migration.py` | 通过，迁移到 `0007 (head)` |
+| 后端完整测试 | `pytest -q` | 118 passed，1 个可选 Docker Runtime 项跳过 |
+| 前端测试 | `npm test` | 18 passed |
+| 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过；沿用阿里云 PyPI |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+
+自动化覆盖：
+
+- 已有固定教学 Agent 映射为普通 Agent，SuperAgent 按身份唯一并幂等；
+- 客户端不能创建 `super`、修改 SuperAgent 名称/职责或删除 SuperAgent；
+- 普通 Agent CRUD、软删除、不同 Agent 归属检查和运行中/排队时删除失败；
+- Agent 跨平台 Session 的 Chat 单轮锁；新 Session 不伪造旧 CLI 上下文；
+- 角色/性格与绑定 Skill 实际进入 Mock 请求，Skill 文件与索引位于工作区受控
+  目录，运行结束后清理本次生成目录；
+- SuperAgent 通过真实 MCP 协议 `prepare_agent` 提案，确认前 Agent 数量不变，
+  继续轮只获得 `create_agent`，消费后生成真实 Agent 和首个 Session；
+- 成员草案与任务草案类型不能混用，普通 Agent 不获得 SuperAgent 成员工具；
+- Task 草案展示并绑定执行 Agent；确认后 Agent 修改返回 `409/DRAFT_STALE`；
+- Task 创建保存执行 Agent、角色、Skill、Connector 配置快照；后续编辑 Agent
+  不改变旧 Task，Task Worker 使用快照执行；
+- Mock Task 完成后仍显示真实 Task、执行 Agent、结果与人工审阅边界；
+- 任务草案消费、Task 和来源关联仍在同一事务；重复调用不产生第二个 Task；
+- Agent 管理页展示真实数据，创建/编辑/删除需显式操作，SuperAgent 不显示删除；
+- 第 07～11 节 Chat、Task、Automation、Skill、Connector 与 MCP 回归通过。
+
+### Compose 现有主库升级与贯通
+
+在已有主库执行 `alembic upgrade head`，由 `0006` 升级到 `0007`，随后用
+新构建的 backend/frontend 镜像通过 Nginx `8080` 验证：
+
+| 检查 | 结果 |
+| --- | --- |
+| 数据库版本 | `0007 (head)` |
+| 就绪检查 | `/api/v1/health/ready=200`，数据库 `up` |
+| 页面资源 | `/` 由 Nginx 返回 `200 text/html` |
+| 旧教学 Agent | `superagent.default` 保留并显示为 `standard` |
+| SuperAgent | `a017f000-c824-5b4c-b4b8-f44a9ff8c98c`，已有当前 Session |
+| Skill 创建 | `cde806e0-091f-4f3e-ba47-d60894290a7a` |
+| 普通 Agent 创建 | `8cb6f90c-57a5-4d3f-9508-7a37fa1b600b` |
+| Task 草案分派 | 执行 Agent 为创建的研发助手 |
+| Task 结果 | `480ad521-1649-444a-9f0e-b4188cc0f1a9`，`succeeded` |
+| 成员草案 | 确认前后 Agent 数均为 3，继续后为 4 |
+| MCP 创建 Agent | 草案 `consumed`，真实 Agent `65bd9cf6-d991-46fb-b422-efb7e3144d39` |
+
+### 验证边界
+
+- 本轮使用 Mock Runtime 和真实 MCP SDK 协议；未运行真实 Codex 费用调用。
+- 可选 Docker Runtime 集成测试仍按 `RUN_DOCKER_TESTS=1` 显式开启，本轮跳过。
+- Skill 被准备为工作区文本，不执行其中命令，也不证明真实模型遵循。
+- Local 无隔离，Docker 仅提供容器边界；账号、企业 SSO、多机 Worker、
+  自动长期记忆、复杂多 Agent 编排和智能模型路由仍未实现。
 
 ## 第 10 节：平台 MCP、任务草案与 Skill
 
@@ -88,7 +150,8 @@ Task 的真实执行链已由 Compose Mock 验收，未把“创建成功”写�
   独立网络没有 MCP 可达性，本轮未放开网络绕过；可选 Docker Runtime 测试跳过。
 - 当前授权是单实例内部短期 Bearer 能力，不是企业 OAuth/SSO、外部长期 Connector
   或公开免认证服务。
-- Skill 只是文本 CRUD，不加载、不执行、不分发，也不能据此宣称 Agent 已采用。
+- 第 10 节当时 Skill 只是文本 CRUD；第 12 节已增加显式绑定和单次运行准备，
+  但仍不执行 Skill，也不据此宣称真实模型已遵循。
 
 ## 第 09 节：Automation、时区与定时入队
 

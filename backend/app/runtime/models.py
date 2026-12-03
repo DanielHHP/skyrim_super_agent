@@ -206,6 +206,7 @@ class RunRequest:
     mcp_token: str | None = None
     mcp_allowed_tools: tuple[str, ...] = ()
     mcp_draft_id: str | None = None
+    mcp_draft_type: str | None = None
     external_mcp_servers: tuple[ExternalMcpServerConfig, ...] = ()
     runtime_options: Mapping[str, str] = field(default_factory=dict)
     request_id: str | None = None

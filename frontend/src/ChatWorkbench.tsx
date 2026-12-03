@@ -9,15 +9,25 @@ import {
 
 import {
   ApiError,
+  cancelAgentDraft,
   cancelTaskDraft,
+  confirmAgentDraft,
   confirmTaskDraft,
+  continueAgentDraft,
   continueTaskDraft,
   createChatSession,
+  createAgentSession,
   getChatHistory,
+  listAgents,
+  listAgentDrafts,
+  listAgentSessions,
   listChatSessions,
   listTaskDrafts,
+  selectAgentSession,
   sendChatMessage,
   stopChatRun,
+  type Agent,
+  type AgentDraft,
   type ChatMessage,
   type ChatSession,
   type ChatStreamEvent,
@@ -46,6 +56,14 @@ const DRAFT_STATUS: Record<string, string> = {
   pending: "待确认",
   confirmed: "已确认，尚未创建",
   consumed: "任务已创建",
+  cancelled: "已取消",
+  expired: "已过期",
+};
+
+const AGENT_DRAFT_STATUS: Record<string, string> = {
+  pending: "待确认",
+  confirmed: "已确认，尚未创建",
+  consumed: "Agent 已创建",
   cancelled: "已取消",
   expired: "已过期",
 };
@@ -130,11 +148,18 @@ function UsageSummary({ usage }: { usage: ChatUsage | null }) {
   return <span className="message-usage">{parts.join(" · ")}</span>;
 }
 
-export default function ChatWorkbench() {
+export default function ChatWorkbench({
+  initialAgentId = null,
+}: {
+  initialAgentId?: string | null;
+}) {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [activeAgent, setActiveAgent] = useState<Agent | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [drafts, setDrafts] = useState<TaskDraft[]>([]);
+  const [agentDrafts, setAgentDrafts] = useState<AgentDraft[]>([]);
   const [selectedSession, setSelectedSession] =
     useState<ChatSession | null>(null);
   const [draft, setDraft] = useState("");
@@ -152,16 +177,36 @@ export default function ChatWorkbench() {
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
 
   const refreshSessions = useCallback(async () => {
-    const next = await listChatSessions();
+    let preferredSessionId: string | null = null;
+    const next = activeAgent
+      ? await listAgentSessions(activeAgent.agent_id).then((data) => {
+          preferredSessionId = data.current_session_id;
+          return data.sessions.map((session) => ({
+          session_id: session.session_id,
+          agent_id: session.agent_id,
+          agent: {
+            agent_id: activeAgent.agent_id,
+            kind: activeAgent.kind,
+            name: activeAgent.name,
+            avatar: activeAgent.avatar,
+            status: activeAgent.status,
+          },
+          title: session.title,
+          status: session.status,
+          updated_at: session.updated_at,
+          error: null,
+          }));
+        })
+      : await listChatSessions();
     setSessions(next);
     setSelectedId((current) => {
       if (current && next.some((item) => item.session_id === current)) {
         return current;
       }
-      return next[0]?.session_id || null;
+      return preferredSessionId || next[0]?.session_id || null;
     });
     return next;
-  }, []);
+  }, [activeAgent]);
 
   const refreshMessages = useCallback(async (sessionId: string) => {
     const history = await getChatHistory(sessionId);
@@ -192,10 +237,49 @@ export default function ChatWorkbench() {
   }, []);
 
   const refreshDrafts = useCallback(async (sessionId: string) => {
-    const next = await listTaskDrafts(sessionId);
-    setDrafts(next);
-    return next;
-  }, []);
+    const nextTasks = await listTaskDrafts(sessionId);
+    setDrafts(nextTasks);
+    let nextAgents: AgentDraft[] = [];
+    if (activeAgent) {
+      nextAgents = await listAgentDrafts(sessionId);
+      setAgentDrafts(nextAgents);
+    } else {
+      setAgentDrafts([]);
+    }
+    return { tasks: nextTasks, agents: nextAgents };
+  }, [activeAgent]);
+
+  useEffect(() => {
+    if (!initialAgentId) {
+      setActiveAgent(null);
+      setAgents([]);
+      return;
+    }
+    let active = true;
+    listAgents()
+      .then(async (data) => {
+        const match =
+          data.agents.find(
+            (item) => item.agent_id === initialAgentId,
+          ) || null;
+        if (!active) {
+          return;
+        }
+        setAgents(data.agents);
+        setActiveAgent(match);
+        if (!match) {
+          setNotice("指定的 Agent 不存在或不可用。");
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setNotice(`Agent 加载失败：${errorText(error)}`);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialAgentId]);
 
   useEffect(() => {
     let active = true;
@@ -221,6 +305,7 @@ export default function ChatWorkbench() {
     if (!selectedId) {
       setMessages([]);
       setDrafts([]);
+      setAgentDrafts([]);
       setSelectedSession(null);
       return;
     }
@@ -275,9 +360,20 @@ export default function ChatWorkbench() {
     }
   }, [messages]);
 
-  const chooseSession = (session: ChatSession) => {
+  const chooseSession = async (session: ChatSession) => {
     if (session.session_id === selectedId) {
       return;
+    }
+    if (activeAgent) {
+      try {
+        await selectAgentSession(
+          activeAgent.agent_id,
+          session.session_id,
+        );
+      } catch (error) {
+        setNotice(`切换当前会话失败：${errorText(error)}`);
+        return;
+      }
     }
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
@@ -294,9 +390,12 @@ export default function ChatWorkbench() {
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       setSending(false);
-      const created = await createChatSession();
+      const created = activeAgent
+        ? await createAgentSession(activeAgent.agent_id)
+        : await createChatSession();
       const nextSession: ChatSession = {
         session_id: created.session_id,
+        agent_id: created.agent_id,
         title: created.title,
         status: created.status,
         updated_at: created.created_at,
@@ -575,10 +674,10 @@ export default function ChatWorkbench() {
       });
       await refreshMessages(sessionId).catch(() => undefined);
       const nextDrafts = await refreshDrafts(sessionId).catch(
-        () => [],
+        () => ({ tasks: [], agents: [] }),
       );
       await refreshSessions().catch(() => undefined);
-      const currentDraft = nextDrafts.find(
+      const currentDraft = nextDrafts.tasks.find(
         (item) => item.draft_id === taskDraft.draft_id,
       );
       if (currentDraft?.task_id) {
@@ -660,6 +759,131 @@ export default function ChatWorkbench() {
     }
   };
 
+  const continueConfirmedAgentDraft = async (
+    agentDraft: AgentDraft,
+  ) => {
+    if (
+      !selectedId ||
+      sending ||
+      selectedSession?.status !== "idle" ||
+      agentDraft.status !== "confirmed"
+    ) {
+      return;
+    }
+    const sessionId = selectedId;
+    const abort = new AbortController();
+    streamAbortRef.current = abort;
+    setSending(true);
+    setDraftBusyId(agentDraft.draft_id);
+    setDraftLiveText("");
+    setNotice("已进入确认后的继续运行，正在通过 MCP 创建数字员工。");
+    setSelectedSession((current) =>
+      current?.session_id === sessionId
+        ? { ...current, status: "running", error: null }
+        : current,
+    );
+    try {
+      const response = await continueAgentDraft(
+        sessionId,
+        agentDraft.draft_id,
+        abort.signal,
+      );
+      let finished = false;
+      let saved = false;
+      await consumeChatStream(response, (streamEvent) => {
+        if (streamEvent.type === "output") {
+          setDraftLiveText(
+            (current) =>
+              current + String(streamEvent.data.text || ""),
+          );
+        } else if (streamEvent.type === "finished") {
+          finished = true;
+          saved = Boolean(streamEvent.data.saved);
+        }
+      });
+      await refreshMessages(sessionId).catch(() => undefined);
+      const next = await refreshDrafts(sessionId).catch(() => ({
+        tasks: [],
+        agents: [],
+      }));
+      await refreshSessions().catch(() => undefined);
+      const current = next.agents.find(
+        (item) => item.draft_id === agentDraft.draft_id,
+      );
+      if (current?.created_agent_id) {
+        setNotice(`数字员工已创建：${current.created_agent_id}`);
+      } else if (!finished) {
+        setNotice("连接提前关闭；请刷新草案确认是否已创建 Agent。");
+      } else if (!saved) {
+        setNotice("继续运行已结束，但回复保存失败。");
+      } else {
+        setNotice("继续运行已结束，但尚未发现真实 Agent ID。");
+      }
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        setNotice(`继续运行失败：${errorText(error)}`);
+      }
+      await refreshDrafts(sessionId).catch(() => undefined);
+    } finally {
+      if (streamAbortRef.current === abort) {
+        streamAbortRef.current = null;
+      }
+      setDraftBusyId(null);
+      setDraftLiveText("");
+      setSending(false);
+    }
+  };
+
+  const confirmAndContinueAgent = async (agentDraft: AgentDraft) => {
+    if (!selectedId || draftBusyId) {
+      return;
+    }
+    setDraftBusyId(agentDraft.draft_id);
+    setNotice("正在保存数字员工草案的人工确认。");
+    try {
+      const confirmed = await confirmAgentDraft(
+        selectedId,
+        agentDraft.draft_id,
+      );
+      setAgentDrafts((current) =>
+        current.map((item) =>
+          item.draft_id === confirmed.draft_id ? confirmed : item,
+        ),
+      );
+      if (selectedSession?.status !== "idle" || sending) {
+        setNotice(
+          "草案已确认。当前聊天仍在运行，结束后再点击“重试创建”。",
+        );
+        return;
+      }
+      await continueConfirmedAgentDraft(confirmed);
+    } catch (error) {
+      setNotice(`确认失败：${errorText(error)}`);
+      await refreshDrafts(selectedId).catch(() => undefined);
+    } finally {
+      setDraftBusyId((current) =>
+        current === agentDraft.draft_id ? null : current,
+      );
+    }
+  };
+
+  const cancelAgent = async (agentDraft: AgentDraft) => {
+    if (!selectedId || draftBusyId) {
+      return;
+    }
+    setDraftBusyId(agentDraft.draft_id);
+    try {
+      await cancelAgentDraft(selectedId, agentDraft.draft_id);
+      await refreshDrafts(selectedId);
+      setNotice("数字员工草案已取消。");
+    } catch (error) {
+      setNotice(`取消失败：${errorText(error)}`);
+      await refreshDrafts(selectedId).catch(() => undefined);
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
   const onComposerKeyDown = (
     event: KeyboardEvent<HTMLTextAreaElement>,
   ) => {
@@ -684,14 +908,59 @@ export default function ChatWorkbench() {
           <span>聊天会话</span>
           <span className="count-pill">{sessions.length}</span>
         </div>
+        {agents.length > 0 && (
+          <label className="agent-switcher">
+            <span>当前 Agent</span>
+            <select
+              value={activeAgent?.agent_id || ""}
+              onChange={(event) => {
+                const next =
+                  agents.find(
+                    (item) => item.agent_id === event.target.value,
+                  ) || null;
+                setActiveAgent(next);
+                if (next) {
+                  window.history.replaceState(
+                    null,
+                    "",
+                    `#/workbench?agent=${encodeURIComponent(
+                      next.agent_id,
+                    )}`,
+                  );
+                }
+                setSelectedId(null);
+                setSelectedSession(null);
+                setMessages([]);
+                setDrafts([]);
+                setAgentDrafts([]);
+              }}
+            >
+              {agents.map((agent) => (
+                <option value={agent.agent_id} key={agent.agent_id}>
+                  {agent.kind === "super" ? "✦ " : ""}
+                  {agent.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <button
           className="button button--wide"
           type="button"
           onClick={() => void newSession()}
           disabled={creating}
         >
-          {creating ? "正在新建…" : "＋ 新建聊天"}
+          {creating
+            ? "正在新建…"
+            : activeAgent
+              ? `＋ 新建 ${activeAgent.name} 会话`
+              : "＋ 新建聊天"}
         </button>
+        {activeAgent && (
+          <p className="agent-context-note">
+            新会话不会自动继承其他会话的对话或 CLI 上下文。
+          </p>
+        )}
         <div className="session-list">
           {loadingSessions && <p className="side-empty">正在读取会话…</p>}
           {!loadingSessions && !sessions.length && (
@@ -711,7 +980,7 @@ export default function ChatWorkbench() {
               }
               key={session.session_id}
               type="button"
-              onClick={() => chooseSession(session)}
+              onClick={() => void chooseSession(session)}
             >
               <strong>{session.title}</strong>
               <span>
@@ -733,8 +1002,14 @@ export default function ChatWorkbench() {
             <span className="eyebrow">CHAT / RUNTIME</span>
             <h1>{selectedSession?.title || "今天，想完成什么工作？"}</h1>
             <p>
-              {selectedSession
-                ? "消息和运行记录会保存到 MySQL；刷新页面后仍可查看。"
+              {selectedSession && (activeAgent || selectedSession.agent)
+                ? `当前 Agent：${
+                    activeAgent?.name ||
+                    selectedSession.agent?.name ||
+                    "数字员工"
+                  }。消息和运行记录会保存到 MySQL。`
+                : selectedSession
+                  ? "消息和运行记录会保存到 MySQL；刷新页面后仍可查看。"
                 : "新建或选择一个聊天，再描述你的工作目标。"}
             </p>
           </div>
@@ -792,7 +1067,11 @@ export default function ChatWorkbench() {
             >
               <div className="message__meta">
                 <strong>
-                  {message.role === "user" ? "你" : "SuperAgent"}
+                  {message.role === "user"
+                    ? "你"
+                    : activeAgent?.name ||
+                      selectedSession?.agent?.name ||
+                      "Agent"}
                 </strong>
                 <span>{formatTime(message.created_at)}</span>
                 {message.status && (
@@ -829,6 +1108,124 @@ export default function ChatWorkbench() {
               <UsageSummary usage={message.usage} />
             </article>
           ))}
+          {agentDrafts.length > 0 && (
+            <section className="draft-stack" aria-label="数字员工草案">
+              <div className="draft-stack__heading">
+                <span>数字员工草案</span>
+                <small>人工确认后才会创建普通 Agent</small>
+              </div>
+              {agentDrafts.map((agentDraft) => (
+                <article
+                  className="draft-card"
+                  key={agentDraft.draft_id}
+                >
+                  <div className="draft-card__heading">
+                    <strong>{agentDraft.name}</strong>
+                    <span
+                      className={`draft-status draft-status--${agentDraft.status}`}
+                    >
+                      {AGENT_DRAFT_STATUS[agentDraft.status] ||
+                        agentDraft.status}
+                    </span>
+                  </div>
+                  <p>{agentDraft.role_description || "未填写角色说明"}</p>
+                  <dl>
+                    <div>
+                      <dt>性格与工作方式</dt>
+                      <dd>{agentDraft.personality || "未填写"}</dd>
+                    </div>
+                    <div>
+                      <dt>模型配置</dt>
+                      <dd>
+                        {agentDraft.model_mode}
+                        {agentDraft.execution_config_ref
+                          ? ` · ${agentDraft.execution_config_ref}`
+                          : ""}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Skill</dt>
+                      <dd>
+                        {agentDraft.skills.length
+                          ? agentDraft.skills
+                              .map((item) => item.name)
+                              .join("、")
+                          : "未绑定"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>有效期至</dt>
+                      <dd>{formatTime(agentDraft.expires_at)}</dd>
+                    </div>
+                  </dl>
+                  {draftBusyId === agentDraft.draft_id &&
+                    draftLiveText && (
+                      <p className="draft-card__live">
+                        {draftLiveText}
+                      </p>
+                    )}
+                  {agentDraft.created_agent_id && (
+                    <button
+                      className="button button--small button--primary"
+                      type="button"
+                      onClick={() => {
+                        window.location.hash =
+                          `#/workbench?agent=${encodeURIComponent(
+                            agentDraft.created_agent_id || "",
+                          )}`;
+                      }}
+                    >
+                      打开已创建 Agent
+                    </button>
+                  )}
+                  {agentDraft.status === "pending" && (
+                    <div className="draft-card__actions">
+                      <button
+                        className="button button--small button--primary"
+                        type="button"
+                        disabled={Boolean(draftBusyId) || busy}
+                        onClick={() =>
+                          void confirmAndContinueAgent(agentDraft)
+                        }
+                      >
+                        确认创建 Agent
+                      </button>
+                      <button
+                        className="button button--small"
+                        type="button"
+                        disabled={Boolean(draftBusyId)}
+                        onClick={() => void cancelAgent(agentDraft)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                  {agentDraft.status === "confirmed" && (
+                    <div className="draft-card__actions">
+                      <button
+                        className="button button--small button--primary"
+                        type="button"
+                        disabled={Boolean(draftBusyId) || busy}
+                        onClick={() =>
+                          void continueConfirmedAgentDraft(agentDraft)
+                        }
+                      >
+                        重试创建 Agent
+                      </button>
+                      <button
+                        className="button button--small"
+                        type="button"
+                        disabled={Boolean(draftBusyId)}
+                        onClick={() => void cancelAgent(agentDraft)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </section>
+          )}
           {drafts.length > 0 && (
             <section className="draft-stack" aria-label="任务草案">
               <div className="draft-stack__heading">
@@ -856,6 +1253,14 @@ export default function ChatWorkbench() {
                     <div>
                       <dt>输入模板</dt>
                       <dd>{taskDraft.input_template_id || "空工作区"}</dd>
+                    </div>
+                    <div>
+                      <dt>执行 Agent</dt>
+                      <dd>
+                        {taskDraft.assignee_name ||
+                          taskDraft.assignee_agent_id ||
+                          "服务端默认执行方式"}
+                      </dd>
                     </div>
                     <div>
                       <dt>有效期至</dt>
@@ -1001,10 +1406,20 @@ export default function ChatWorkbench() {
           </span>
           <div>
             <div className="agent-mark__title">
-              <h2>SuperAgent</h2>
-              <span className="mode-badge">已接入</span>
+              <h2>
+                {activeAgent?.name ||
+                  selectedSession?.agent?.name ||
+                  "SuperAgent"}
+              </h2>
+              <span className="mode-badge">
+                {activeAgent?.kind === "super" ? "超级分身" : "数字员工"}
+              </span>
             </div>
-            <p>固定 Agent · 服务端配置执行环境</p>
+            <p>
+              {activeAgent
+                ? `角色与 Skill 会在新运行中生成受控快照。`
+                : "固定 Agent · 服务端配置执行环境"}
+            </p>
           </div>
         </section>
 

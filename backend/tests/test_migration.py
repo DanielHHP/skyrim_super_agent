@@ -92,6 +92,9 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             "connector_credentials",
             "connector_tests",
             "connector_tool_invocations",
+            "agents",
+            "agent_skills",
+            "agent_drafts",
         }.issubset(chat_tables)
         message_columns = {
             row[0]: row[1]
@@ -101,10 +104,36 @@ def test_empty_database_upgrade_and_idempotent_rerun():
         }
         assert message_columns["created_at"].startswith("datetime(6)")
         assert message_columns["content"] == "mediumtext"
+        task_columns = {
+            row[0]
+            for row in connection.execute(
+                text("SHOW COLUMNS FROM tasks")
+            )
+        }
+        assert "assignee_agent_id" in task_columns
+        assert connection.execute(
+            text(
+                "SELECT COUNT(*) FROM agents WHERE kind = 'super' "
+                "AND status = 'active'"
+            )
+        ).scalar_one() == 1
+        assert connection.execute(
+            text(
+                "SELECT current_session_id FROM agents "
+                "WHERE kind = 'super' AND status = 'active' LIMIT 1"
+            )
+        ).scalar_one()
 
     second = run_alembic("upgrade", "head")
     assert second.returncode == 0, second.stderr
     assert "Running upgrade" not in second.stderr
+    with engine.connect() as connection:
+        assert connection.execute(
+            text(
+                "SELECT COUNT(*) FROM agents WHERE kind = 'super' "
+                "AND status = 'active'"
+            )
+        ).scalar_one() == 1
 
     downgraded = run_alembic("downgrade", "0001")
     assert downgraded.returncode == 0, downgraded.stderr
@@ -119,6 +148,8 @@ def test_empty_database_upgrade_and_idempotent_rerun():
         assert "task_drafts" not in tables_after_downgrade
         assert "skills" not in tables_after_downgrade
         assert "connectors" not in tables_after_downgrade
+        assert "agents" not in tables_after_downgrade
+        assert "agent_drafts" not in tables_after_downgrade
         assert "system_metadata" in tables_after_downgrade
 
     upgraded_again = run_alembic("upgrade", "head")

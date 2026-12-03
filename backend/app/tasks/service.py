@@ -12,6 +12,12 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from app.agents.errors import AgentServiceError
+from app.agents.materials import (
+    PreparedAgentMaterials,
+    prepare_agent_materials,
+)
+from app.agents.service import AgentService
 from app.connectors.errors import ConnectorServiceError
 from app.connectors.service import ConnectorService
 from app.core.config import Settings
@@ -243,6 +249,7 @@ class TrackedRun:
     error_message: str | None = None
     started_at: datetime | None = None
     external_servers: tuple[ExternalMcpServerConfig, ...] = ()
+    agent_materials: PreparedAgentMaterials | None = None
 
 
 @dataclass(frozen=True)
@@ -296,11 +303,13 @@ class TaskService:
         runtime: RuntimeManager,
         session_factory: Any,
         connectors: ConnectorService,
+        agents: AgentService,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
         self.connectors = connectors
+        self.agents = agents
         self.identity = settings.task_identity.strip()
         self.templates = InputTemplateCatalog(
             Path(settings.task_template_root)
@@ -452,6 +461,7 @@ class TaskService:
         source_session_id: str | None,
         input_template_id: str | None,
         parent_task_id: str | None,
+        assignee_agent_id: str | None = None,
     ) -> dict[str, Any]:
         await self.ensure_recovered()
         prepared = await asyncio.to_thread(
@@ -467,6 +477,7 @@ class TaskService:
             prepared,
             source_session_id,
             parent_task_id,
+            assignee_agent_id,
         )
         self.notify()
         record = await asyncio.to_thread(self._load_task_sync, task_id)
@@ -644,6 +655,8 @@ class TaskService:
         input_template_id: str | None,
         owner_identity: str | None = None,
         agent_id: str | None = None,
+        assignee_agent_id: str | None = None,
+        assignee_snapshot: dict[str, Any] | None = None,
         source_session_id: str | None = None,
         source_draft_id: str | None = None,
     ) -> str:
@@ -659,6 +672,8 @@ class TaskService:
             prepared,
             owner_identity=owner_identity,
             agent_id=agent_id,
+            assignee_agent_id=assignee_agent_id,
+            assignee_snapshot=assignee_snapshot,
             source_session_id=source_session_id,
             source_draft_id=source_draft_id,
         )
@@ -695,6 +710,7 @@ class TaskService:
         prepared: PreparedTask,
         source_session_id: str | None,
         parent_task_id: str | None,
+        assignee_agent_id: str | None,
     ) -> str:
         with self.session_factory.begin() as database:
             if source_session_id:
@@ -730,9 +746,25 @@ class TaskService:
                         "PARENT_TASK_NOT_FINISHED",
                         "parent task execution and cleanup must finish first",
                     )
+            assignee_snapshot = None
+            if assignee_agent_id:
+                assignee_snapshot = self.agents.snapshot_for_agent_sync(
+                    database,
+                    assignee_agent_id,
+                    owner_identity=self.identity,
+                    purpose="task",
+                )
+                if assignee_snapshot.get("agent_kind") != "standard":
+                    raise TaskServiceError(
+                        409,
+                        "AGENT_CANNOT_EXECUTE_TASK",
+                        "the selected Agent cannot execute background tasks",
+                    )
             return self._insert_task_record(
                 database,
                 prepared,
+                assignee_agent_id=assignee_agent_id,
+                assignee_snapshot=assignee_snapshot,
                 source_session_id=source_session_id,
                 parent_task_id=parent_task_id,
             )
@@ -744,27 +776,80 @@ class TaskService:
         *,
         owner_identity: str | None = None,
         agent_id: str | None = None,
+        assignee_agent_id: str | None = None,
+        assignee_snapshot: dict[str, Any] | None = None,
         source_session_id: str | None = None,
         source_draft_id: str | None = None,
         parent_task_id: str | None = None,
     ) -> str:
         task_id = str(uuid.uuid4())
         now = _utc_naive()
+        owner = owner_identity or self.identity
+        if assignee_snapshot:
+            self.agents.read_active_agent_sync(
+                database,
+                str(assignee_snapshot.get("agent_id") or ""),
+                owner_identity=owner,
+                for_update=True,
+            )
+            assignee_snapshot = self.agents.validate_snapshot_current_sync(
+                database,
+                assignee_snapshot,
+                owner_identity=owner,
+                purpose="task",
+            )
         config = self._config_snapshot(prepared.template)
-        config["external_connectors"] = (
-            self.connectors.task_snapshots_sync(database)
-        )
+        if assignee_snapshot:
+            try:
+                config["external_connectors"] = (
+                    self.connectors.task_snapshots_for_agent_sync(
+                        database,
+                        owner,
+                        list(
+                            assignee_snapshot.get("connector_bindings")
+                            or []
+                        ),
+                        list(
+                            assignee_snapshot.get(
+                                "connector_snapshots"
+                            )
+                            or []
+                        ),
+                    )
+                )
+            except ConnectorServiceError as exc:
+                raise TaskServiceError(
+                    exc.status_code, exc.code, exc.message
+                ) from exc
+        else:
+            config["external_connectors"] = (
+                self.connectors.task_snapshots_sync(database)
+            )
         if agent_id:
             config["agent_id"] = agent_id
+        if assignee_snapshot:
+            config["agent"] = assignee_snapshot
+            config["agent_id"] = assignee_snapshot["agent_id"]
+            execution = assignee_snapshot.get("execution") or {}
+            config["adapter"] = execution.get(
+                "adapter", config["adapter"]
+            )
+            config["environment"] = execution.get(
+                "environment", config["environment"]
+            )
+            config["model_id"] = execution.get(
+                "model_id", config.get("model_id")
+            )
         database.add(
             TaskRecord(
                 id=task_id,
-                owner_identity=owner_identity or self.identity,
+                owner_identity=owner,
                 title=prepared.title,
                 goal=prepared.goal,
                 acceptance_criteria=prepared.acceptance_criteria,
                 source_session_id=source_session_id,
                 source_draft_id=source_draft_id,
+                assignee_agent_id=assignee_agent_id,
                 input_template_id=(
                     prepared.template.id if prepared.template else None
                 ),
@@ -826,12 +911,23 @@ class TaskService:
 
     @staticmethod
     def _task_summary(task: TaskRecord) -> dict[str, Any]:
+        agent_snapshot = (
+            task.config_snapshot.get("agent")
+            if isinstance(task.config_snapshot, dict)
+            else None
+        )
         return {
             "task_id": task.id,
             "title": task.title,
             "status": task.status,
             "stop_requested": task.stop_requested,
             "review_status": task.review_status,
+            "assignee_agent_id": task.assignee_agent_id,
+            "assignee_name": (
+                agent_snapshot.get("name")
+                if isinstance(agent_snapshot, dict)
+                else None
+            ),
             "created_at": _iso_utc(task.created_at),
             "updated_at": _iso_utc(task.updated_at),
         }
@@ -888,6 +984,15 @@ class TaskService:
             "acceptance_criteria": task.acceptance_criteria,
             "source_session_id": task.source_session_id,
             "source_draft_id": task.source_draft_id,
+            "assignee_agent_id": task.assignee_agent_id,
+            "assignee_name": (
+                (task.config_snapshot.get("agent") or {}).get("name")
+                if isinstance(task.config_snapshot, dict)
+                and isinstance(
+                    task.config_snapshot.get("agent"), dict
+                )
+                else None
+            ),
             "status": task.status,
             "stop_requested": task.stop_requested,
             "created_at": _iso_utc(task.created_at),
@@ -1430,6 +1535,37 @@ class TaskService:
             except ConnectorServiceError as exc:
                 raise TaskExecutionError(exc.code, exc.message) from exc
             tracked.external_servers = prepared_connectors.servers
+            context_materials: tuple[str, ...] = ()
+            agent_snapshot = tracked.claimed.config_snapshot.get("agent")
+            if isinstance(agent_snapshot, dict):
+                try:
+                    with self.session_factory() as database:
+                        self.agents.assert_task_snapshot_authorized_sync(
+                            database,
+                            agent_snapshot,
+                            owner_identity=self.identity,
+                        )
+                except AgentServiceError as exc:
+                    raise TaskExecutionError(
+                        exc.code, exc.message
+                    ) from exc
+                try:
+                    tracked.agent_materials = await asyncio.to_thread(
+                        prepare_agent_materials,
+                        workspace=tracked.workspace,
+                        run_key=tracked.claimed.run_id,
+                        snapshot=agent_snapshot,
+                        max_bytes=(
+                            self.settings.agent_material_max_bytes
+                        ),
+                    )
+                except AgentServiceError as exc:
+                    raise TaskExecutionError(
+                        exc.code, exc.message
+                    ) from exc
+                context_materials = (
+                    tracked.agent_materials.context_materials
+                )
             request = RunRequest(
                 goal=self._execution_goal(tracked.claimed),
                 workspace=tracked.workspace,
@@ -1437,6 +1573,7 @@ class TaskService:
                 environment=tracked.claimed.environment,
                 timeout_seconds=self.runtime.config.default_timeout_seconds,
                 model_id=tracked.claimed.model,
+                context_materials=context_materials,
                 allowed_tools=self._allowed_tools(),
                 external_mcp_servers=prepared_connectors.servers,
                 runtime_options=self._runtime_options_for_task(tracked.claimed),
@@ -1572,6 +1709,21 @@ class TaskService:
                         extra={
                             "task_id": tracked.claimed.task_id,
                             "task_run_id": tracked.claimed.run_id,
+                        },
+                    )
+            if tracked.agent_materials is not None:
+                try:
+                    await asyncio.to_thread(
+                        tracked.agent_materials.cleanup
+                    )
+                except Exception as exc:
+                    cleanup_confirmed = False
+                    task_log.warning(
+                        "Agent material cleanup failed",
+                        extra={
+                            "task_id": tracked.claimed.task_id,
+                            "task_run_id": tracked.claimed.run_id,
+                            "error_type": type(exc).__name__,
                         },
                     )
             await self._finalize(tracked, result, cleanup_confirmed, resource_id, cli_session_id)

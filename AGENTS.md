@@ -6,7 +6,8 @@ SuperAgent 是面向企业员工的 AI 协作工作系统，不是个人聊天�
 
 当前仓库完成课程第 05 节“控制面初始化”、第 06 节“插件化运行时”、第
 07 节“Chat”、第 08 节“任务调度与 Watchdog”、第 09 节
-“Automation”和第 10 节“MCP 与 Skill”，落地以下链路：
+“Automation”、第 10 节“MCP 与 Skill”、第 11 节“外部 Connector”和
+第 12 节“超级分身”，落地以下链路：
 
 ```text
 浏览器 -> React/Vite 或 Nginx -> FastAPI -> MySQL
@@ -14,6 +15,8 @@ Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
 Automation 控制面 -> Scheduler -> 同事务创建 queued Task -> Task Scheduler
 Chat 讨论/继续轮 -> 短期 MCP 授权 -> Streamable HTTP MCP -> 草案/任务事务
+Agent 控制面 -> Agent 行锁/快照 -> Chat/Task -> Runtime 角色与 Skill 资料
+SuperAgent 讨论 -> 成员草案确认 -> create_agent -> Agent + 首个 Session 事务
 ```
 
 已完成 FastAPI 应用入口、统一配置、结构化日志、请求标识、统一响应与错误结构、MySQL 连接、Alembic 首条迁移、存活/就绪检查，以及可切换的页面外壳和真实服务状态展示。
@@ -29,11 +32,15 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 以及真实 Automation 列表、创建/编辑和详情页面。
 第 10 节实现官方 MCP Python SDK Streamable HTTP Server、按 Chat Run 短期授权、
 任务草案确认与幂等消费、真实 Task 关联，以及 MySQL Skill CRUD、软删除和页面。
-Skill 只管理文本，不在本课自动加载或执行。
+第 11 节实现外部 Connector 管理、凭据、发现、按 Chat/Task 注入和调用记录。
+第 12 节把固定教学 Agent 迁移为 MySQL 实体，实现普通/超级 Agent CRUD、
+Skill 绑定、多平台 Session、运行角色与 Skill 快照、SuperAgent 成员草案和
+任务执行 Agent 分派。Skill 只作为不可信工作资料提供给 CLI 读取，不自动执行。
 
-当前明确不包含：账号与授权、跨任务工作成果目录、模型 API 适配器、持久任务
-队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、外部 Connector、企业
-OAuth/长期 MCP 客户端、Skill 运行时加载和管理数据。
+当前明确不包含：账号与企业授权、跨任务工作成果目录、模型 API 适配器、持久
+任务队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、企业 OAuth/长期
+MCP 客户端、自动长期记忆、复杂多 Agent 编排、智能模型路由和模型切换后的
+上下文迁移。
 相关入口必须保持禁用或标注“后续实现”，不得伪造成功结果。Chat 和 Task 的
 “后台”都是单进程内监管任务，不承诺多实例、任务式持久恢复或跨机器接管。
 真实 Agent CLI 当前只支持 Codex；Mock 是离线协议测试替身，不连接真实模型。
@@ -58,6 +65,7 @@ OAuth/长期 MCP 客户端、Skill 运行时加载和管理数据。
 ```text
 backend/
   app/api/          HTTP 路由、响应与错误处理
+  app/agents/       Agent CRUD、Skill/Connector 绑定、成员草案和运行资料
   app/chat/         Chat 事务、后台监管、展示队列与 SSE 契约
   app/mcp/          MCP Server、短期授权、任务草案和幂等创建
   app/skills/       Skill CRUD 与软删除
@@ -91,7 +99,8 @@ materials/          用户提供的外部只读输入
 - Runtime 默认只允许 Mock 与 Local；Mock 会话、用量和结果必须明确标记为测试数据，不能描述成真实模型输出。
 - Runtime 本身不新增 HTTP 接口；Chat 和 Task 通过各自领域服务调用 Runtime。
 - Chat 必须先在短事务中保存消息与 pending Run，再启动 Runtime；只有后台任务读取 Runtime 事件，SSE 只读有界展示队列。
-- 浏览器不能指定身份、Agent、Adapter、环境、模型、工作区、程序或环境变量；所有选择和路径由服务端配置生成。
+- 浏览器只能从当前身份可见 Agent 中选择或管理允许字段；不能指定身份、
+  owner、kind、任意 Adapter、环境、模型、工作区、程序或环境变量。
 - 同一 Session 同时只允许一轮；空消息和超限消息拒绝；回复、展示队列与 Runtime 缓冲都必须有界。
 - 页面断开不取消后台，只有显式停止才请求 Runtime 取消；刷新只查询持久化历史，不伪装重放或重接旧流。
 - 保存失败、清理未确认和重启遗留运行必须阻塞危险续跑；不得自动重发 CLI 或仅改状态绕过资源核对。
@@ -104,12 +113,20 @@ materials/          用户提供的外部只读输入
 - 平台 MCP 必须使用官方 SDK Streamable HTTP；每个 Chat Run 使用独立短期授权，
   `tools/list` 和 `tools/call` 都按本轮工具白名单校验。令牌只可在运行所需的
   内存/子进程环境中出现，不得进入浏览器、数据库明文、argv、工具响应或普通日志。
-- 讨论轮不得获得 `create_task`；确认后的继续轮只绑定一个草案。`create_task`
-  必须读取已确认草案，并把 `consumed`、Task 与来源关联放在同一事务提交。
+- 讨论轮不得获得 `create_task` 或 `create_agent`；确认后的继续轮只绑定一个
+  类型明确的草案。创建工具必须读取已确认草案，并把消费事实、实体与首个
+  Session/Task 关联放在同一事务提交。
 - AI 文本、工具参数或 `confirmed=true` 不能替代员工确认；页面必须基于数据库
   中的草案状态展示确认、取消、过期和真实 Task ID。
-- Skill 内容是不可信文本；CRUD 不执行、不安装、不注入运行时，也不得把保存
-  成功描述为 Agent 已使用。
+- Skill 内容是不可信文本；CRUD 不执行也不安装。第 12 节只把显式绑定 Skill
+  作为受控工作资料提供给该次运行，页面必须区分“已绑定”“本次已准备”和真实
+  模型行为未验证，不得把保存成功描述为 Agent 已遵循。
+- Agent 配置、Skill 绑定和 Connector 范围必须由服务端校验；浏览器不能指定
+  owner、kind、任意 CLI/程序路径或环境变量。同一 Agent 的 Chat 运行在
+  所有平台 Session 间共用单轮锁，Task 使用独立工作区。
+- 旧固定教学 Agent 必须通过迁移映射为普通 Agent；SuperAgent 每身份至多一个，
+  不能由客户端创建、提升或删除。成员草案和任务草案使用独立类型，只有员工
+  确认并由对应继续轮消费后才能创建实体。
 - 新增迁移必须可从空数据库执行，并可在已有版本上重复运行到 `head`。
 - 保留已有工作；涉及破坏性数据操作、技术栈变更或公开部署时先与用户确认。
 

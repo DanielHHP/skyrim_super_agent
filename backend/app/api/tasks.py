@@ -23,6 +23,7 @@ class CreateTaskRequest(BaseModel):
     source_session_id: str | None = None
     input_template_id: str | None = None
     parent_task_id: str | None = None
+    assignee_agent_id: str | None = None
 
 
 class ReviewTaskRequest(BaseModel):
@@ -47,6 +48,7 @@ async def create_task(
         source_session_id=payload.source_session_id,
         input_template_id=payload.input_template_id,
         parent_task_id=payload.parent_task_id,
+        assignee_agent_id=payload.assignee_agent_id,
     )
     return ok(request, data)
 

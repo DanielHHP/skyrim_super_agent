@@ -560,6 +560,14 @@ export default function TasksPage() {
                     <dd>{detail.input_template_id || "空工作区"}</dd>
                   </div>
                   <div>
+                    <dt>执行 Agent</dt>
+                    <dd>
+                      {detail.assignee_name ||
+                        detail.assignee_agent_id ||
+                        "服务端默认执行方式"}
+                    </dd>
+                  </div>
+                  <div>
                     <dt>来源聊天</dt>
                     <dd>{detail.source_session_id || "—"}</dd>
                   </div>
@@ -668,6 +676,7 @@ export default function TasksPage() {
               <thead>
                 <tr>
                   <th>任务</th>
+                  <th>执行 Agent</th>
                   <th>创建时间</th>
                   <th>执行状态</th>
                   <th>审阅状态</th>
@@ -684,6 +693,11 @@ export default function TasksPage() {
                         {task.title}
                       </button>
                       <small>{task.task_id}</small>
+                    </td>
+                    <td>
+                      {task.assignee_name ||
+                        task.assignee_agent_id ||
+                        "服务端默认"}
                     </td>
                     <td>{formatTime(task.created_at)}</td>
                     <td>

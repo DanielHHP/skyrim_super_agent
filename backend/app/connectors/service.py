@@ -345,6 +345,32 @@ class ConnectorService:
             required_ids=self.chat_required,
         )
 
+    def prepare_chat_for_agent_sync(
+        self,
+        database: Any,
+        actor: str,
+        bindings: list[dict[str, Any]],
+    ) -> PreparedConnectorRun:
+        connector_ids = tuple(
+            str(item.get("connector_id") or "")
+            for item in bindings
+            if item.get("connector_id")
+        )
+        expected = {
+            str(item["connector_id"]): {
+                "allowed_tools": list(item.get("allowed_tools") or [])
+            }
+            for item in bindings
+            if item.get("connector_id")
+        }
+        return self._prepare_runtime_sync(
+            database,
+            actor=actor,
+            connector_ids=connector_ids,
+            required_ids=connector_ids,
+            expected_snapshots=expected,
+        )
+
     def prepare_task_sync(
         self,
         database: Any,
@@ -428,6 +454,60 @@ class ConnectorService:
                 }
             )
         return result
+
+    def task_snapshots_for_agent_sync(
+        self,
+        database: Any,
+        actor: str,
+        bindings: list[dict[str, Any]],
+        stored_snapshots: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        connector_ids = tuple(
+            str(item.get("connector_id") or "")
+            for item in bindings
+            if item.get("connector_id")
+        )
+        stored = {
+            str(item.get("connector_id")): item
+            for item in (stored_snapshots or [])
+            if isinstance(item, dict) and item.get("connector_id")
+        }
+        expected: dict[str, dict[str, Any]] = {}
+        for item in bindings:
+            connector_id = str(item.get("connector_id") or "")
+            if not connector_id:
+                continue
+            expected_item: dict[str, Any] = {
+                "connector_id": connector_id,
+                "allowed_tools": list(item.get("allowed_tools") or []),
+                "required": True,
+            }
+            if connector_id in stored:
+                expected_item.update(
+                    {
+                        key: stored[connector_id].get(key)
+                        for key in (
+                            "endpoint",
+                            "auth_method",
+                            "config_revision",
+                        )
+                        if stored[connector_id].get(key) is not None
+                    }
+                )
+            expected[connector_id] = expected_item
+        if not connector_ids:
+            return []
+        prepared = self._prepare_runtime_sync(
+            database,
+            actor=actor,
+            connector_ids=connector_ids,
+            required_ids=connector_ids,
+            expected_snapshots=expected,
+        )
+        return [
+            {**item, "required": True}
+            for item in prepared.snapshots
+        ]
 
     def record_tool_event_sync(
         self,

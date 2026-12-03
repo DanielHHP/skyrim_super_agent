@@ -65,7 +65,9 @@ async def call_mcp(goal: str) -> dict[str, Any]:
 
     url = os.environ.get("SUPERAGENT_MCP_URL", "")
     token = os.environ.get("SUPERAGENT_MCP_TOKEN", "")
+    goal = os.environ.get("SUPERAGENT_USER_GOAL", goal)
     draft_id = os.environ.get("SUPERAGENT_MCP_DRAFT_ID", "")
+    draft_type = os.environ.get("SUPERAGENT_MCP_DRAFT_TYPE", "")
     expected_tools = {
         item
         for item in os.environ.get(
@@ -91,27 +93,92 @@ async def call_mcp(goal: str) -> dict[str, Any]:
                     "MCP tools/list did not match the grant"
                 )
             if draft_id:
+                tool_name = (
+                    "create_agent"
+                    if draft_type == "agent"
+                    else "create_task"
+                )
                 result = await client.call_tool(
-                    "create_task", {"draft_id": draft_id}
+                    tool_name, {"draft_id": draft_id}
                 )
             else:
-                template_id: str | None = None
-                if "会员" in goal or "代码" in goal:
-                    template_id = "member-feature-code"
-                elif "学习" in goal or "内容" in goal:
-                    template_id = "member-learning-content"
-                arguments: dict[str, Any] = {
-                    "title": goal.strip().splitlines()[0][:80],
-                    "goal": goal.strip(),
-                    "acceptance_criteria": (
-                        "核对目标、交付物与验证记录，由员工人工审阅。"
-                    ),
-                }
-                if template_id:
-                    arguments["input_template_id"] = template_id
-                result = await client.call_tool(
-                    "prepare_task", arguments
+                listed_agents: list[dict[str, Any]] = []
+                if "list_agents" in tools:
+                    listed = await client.call_tool("list_agents", {})
+                    if listed.is_error:
+                        raise RuntimeError("MCP list_agents failed")
+                    listed_payload = _structured_result(listed) or {}
+                    raw_agents = listed_payload.get("agents")
+                    if isinstance(raw_agents, list):
+                        listed_agents = [
+                            item
+                            for item in raw_agents
+                            if isinstance(item, dict)
+                        ]
+                wants_agent = (
+                    "prepare_agent" in tools
+                    and any(
+                        keyword in goal
+                        for keyword in (
+                            "数字员工",
+                            "新 Agent",
+                            "新Agent",
+                            "创建一个 Agent",
+                            "创建一个Agent",
+                        )
+                    )
                 )
+                if wants_agent:
+                    arguments = {
+                        "name": (
+                            "研发助手"
+                            if "研发" in goal
+                            else "内容助手"
+                            if "内容" in goal
+                            else "协作助手"
+                        ),
+                        "role_description": goal.strip()[:2000],
+                        "personality": "清晰、严谨，交付前说明验证结果。",
+                        "model_mode": "default",
+                    }
+                    result = await client.call_tool(
+                        "prepare_agent", arguments
+                    )
+                else:
+                    template_id: str | None = None
+                    if "会员" in goal or "代码" in goal:
+                        template_id = "member-feature-code"
+                    elif "学习" in goal or "内容" in goal:
+                        template_id = "member-learning-content"
+                    arguments: dict[str, Any] = {
+                        "title": goal.strip().splitlines()[0][:80],
+                        "goal": goal.strip(),
+                        "acceptance_criteria": (
+                            "核对目标、交付物与验证记录，由员工人工审阅。"
+                        ),
+                    }
+                    if template_id:
+                        arguments["input_template_id"] = template_id
+                    standard_agents = [
+                        item
+                        for item in listed_agents
+                        if item.get("kind") == "standard"
+                    ]
+                    if standard_agents:
+                        preferred = next(
+                            (
+                                item
+                                for item in standard_agents
+                                if "研发" in str(item.get("name") or "")
+                            ),
+                            standard_agents[0],
+                        )
+                        arguments["assignee_agent_id"] = preferred.get(
+                            "agent_id"
+                        )
+                    result = await client.call_tool(
+                        "prepare_task", arguments
+                    )
             if result.is_error:
                 text = " ".join(
                     str(item.text)
@@ -143,6 +210,19 @@ def _structured_result(result: Any) -> dict[str, Any] | None:
             if isinstance(parsed, dict):
                 return parsed
     return None
+
+
+def _exception_detail(exc: BaseException) -> str:
+    parts = [f"{type(exc).__name__}: {exc}"]
+    children = getattr(exc, "exceptions", ())
+    if isinstance(children, tuple):
+        for child in children[:3]:
+            parts.append(f"{type(child).__name__}: {child}")
+            grandchildren = getattr(child, "exceptions", ())
+            if isinstance(grandchildren, tuple):
+                for nested in grandchildren[:2]:
+                    parts.append(f"{type(nested).__name__}: {nested}")
+    return " | ".join(parts)[:1000]
 
 
 async def call_external_connectors(goal: str) -> None:
@@ -327,6 +407,7 @@ async def call_external_connectors(goal: str) -> None:
 
 def run(args: argparse.Namespace, goal: str) -> int:
     session_id = args.resume_session or args.session_id
+    user_goal = os.environ.get("SUPERAGENT_USER_GOAL", goal)
     if args.task_mode:
         write_task_artifacts(args.task_mode)
     emit(
@@ -343,11 +424,23 @@ def run(args: argparse.Namespace, goal: str) -> int:
     if os.environ.get("SUPERAGENT_MCP_URL"):
         try:
             mock_output("Mock 正在通过 MCP 协议发现平台工具。")
-            mcp_result = asyncio.run(call_mcp(goal))
+            mcp_result = asyncio.run(call_mcp(user_goal))
             if mcp_result.get("draft_id"):
+                draft_kind = mcp_result.get("draft_type") or (
+                    "agent"
+                    if os.environ.get("SUPERAGENT_MCP_DRAFT_TYPE")
+                    == "agent"
+                    else "task"
+                )
                 mock_output(
-                    "已准备待确认任务草案 "
-                    f"{mcp_result['draft_id']}（Mock 协议测试数据）。"
+                    "已准备待确认"
+                    + ("数字员工" if draft_kind == "agent" else "任务")
+                    + f"草案 {mcp_result['draft_id']}（Mock 协议测试数据）。"
+                )
+            elif mcp_result.get("agent_id"):
+                mock_output(
+                    "已通过 MCP 创建数字员工 "
+                    f"{mcp_result['agent_id']}（Mock 协议测试数据）。"
                 )
             elif mcp_result.get("task_id"):
                 mock_output(
@@ -358,7 +451,7 @@ def run(args: argparse.Namespace, goal: str) -> int:
         except Exception as exc:
             mock_output(
                 "MCP 协议调用失败（Mock 测试数据）："
-                + str(exc)[:300]
+                + _exception_detail(exc)[:800]
             )
             emit(
                 {
@@ -373,7 +466,7 @@ def run(args: argparse.Namespace, goal: str) -> int:
 
     if os.environ.get("SUPERAGENT_EXTERNAL_MCP_SERVERS"):
         try:
-            asyncio.run(call_external_connectors(goal))
+            asyncio.run(call_external_connectors(user_goal))
         except Exception as exc:
             mock_output(
                 "外部 Connector MCP 协议调用失败（Mock 测试数据）："
@@ -413,7 +506,7 @@ def run(args: argparse.Namespace, goal: str) -> int:
         mock_output("Mock 运行时已接收目标。")
         mock_output(
             "测试目标摘要："
-            + goal.strip().replace("\n", " ")[:120]
+            + user_goal.strip().replace("\n", " ")[:120]
         )
         mock_output(
             "会员提醒规则分析完成（Mock 测试结果，不是真实模型输出）。"

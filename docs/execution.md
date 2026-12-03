@@ -3,19 +3,21 @@
 ## 总体状态
 
 第 05 节初始化、第 06 节 CLI Runtime、第 07 节 Chat、第 08 节任务调度与
-Watchdog、第 09 节 Automation、第 10 节 MCP/草案/Skill，以及第 11 节外部
-Connector 已完成。Chat
+Watchdog、第 09 节 Automation、第 10 节 MCP/草案/Skill、第 11 节外部
+Connector，以及第 12 节 Agent/SuperAgent 已完成。Chat
 已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
 续聊、保存失败和重启中断恢复。Task 已接入持久化队列、唯一 Task Run、
 Scheduler/Worker/Watchdog、受控模板、事件、用量、交付文件和独立审阅。
 Automation 已接入一次性/五段 Cron、IANA 时区与 DST、服务端预览、启停、
 同事务创建普通 Task、触发历史、重叠跳过和人工中断核查。
 平台 MCP 已接入官方 SDK Streamable HTTP、按运行短期授权、工具白名单、真实
-Task 草案确认/继续和幂等事务创建；Skill CRUD 页面和软删除已接入。Skill 尚未
-加载到运行时。
+Task/Agent 草案确认/继续和幂等事务创建；Skill CRUD、绑定和运行资料准备已
+接入，但 Skill 不会被执行，也不保证真实模型遵循。
 外部 Connector 已接入 MySQL 配置/凭据/测试/调用记录、SDK 真实工具发现、
 地址与重定向边界、Chat/Task 服务端允许列表注入、Codex `enabled_tools`、
 Mock 只读工具调用和 React 管理页面。
+Agent 已迁入 MySQL，支持普通/超级类型、多平台 Session、角色/Skill/Connector
+快照、Agent 级 Chat 单轮锁、任务分派和 SuperAgent 成员草案。
 Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，并在显式
 加载受信任本机配置后完成真实 MCP 草案与确认后任务创建链路。
 生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
@@ -80,6 +82,12 @@ Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协�
 | 完成 | Connector 协议 | 官方 SDK 初始化/发现、无认证/令牌、超时/协议/授权错误、地址固定和禁止重定向 |
 | 完成 | Connector 运行注入 | Chat/Task 服务端白名单、Task 快照交集、Codex 工具硬过滤和 Mock 真实调用 |
 | 完成 | Connector 审计与页面 | 调用事件、工具摘要、CRUD/启停/授权/测试/撤销/删除和前端测试 |
+| 完成 | Agent 数据与迁移 | 旧教学 Agent 映射、普通 Agent、SuperAgent 唯一约束、Skill/Connector 绑定与 `0007` |
+| 完成 | Agent 与 Session | 多平台 Session、当前 Session、跨 Session Chat 锁和软删除竞争检查 |
+| 完成 | Agent 运行资料 | 角色/性格、Skill 文件与索引、Chat/Task 快照、撤权和清理 |
+| 完成 | SuperAgent 成员草案 | `list_agents`/`prepare_agent`、人工确认、`create_agent` 和幂等事务 |
+| 完成 | Task Agent 分派 | 草案执行 Agent、版本/Skill/Connector 复核、Worker 运行快照 |
+| 完成 | Agent 页面与测试 | 列表/创建/编辑/软删除、打开当前聊天、成员草案卡片和前端测试 |
 
 ## 主要交付
 

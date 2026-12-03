@@ -50,6 +50,22 @@ Chat Run -> 短期 MCP 授权 -> Streamable HTTP MCP tools/list / tools/call
 Skill 页面 -> Skill CRUD -> 软删除文本资料（不加载到 Runtime）
 ```
 
+第 12 节把 Agent 升级为实体并接入协调：
+
+```text
+旧教学 Agent -> Alembic 映射 -> standard Agent（保留 Session/Task 引用）
+每个身份 -> 一个 super Agent
+Agent 管理 -> 角色/性格/模型配置/Skill/Connector 绑定 -> agent_revision
+Chat 接受 -> Agent 行锁 -> 角色与 Skill 快照 -> 受控运行资料 -> Runtime
+SuperAgent 讨论 -> prepare_agent -> pending Draft -> 员工确认
+继续轮 -> 单 create_agent 授权 -> Agent Draft 消费 + Agent + 首个 Session
+Task 草案 -> 可选 assignee_agent_id -> 员工确认 -> Task 快照 -> 原 Task Worker
+```
+
+同一 Agent 的 Chat Session 共享单轮锁；Task 不占前台锁但使用独立工作区。
+角色和 Skill 只进入该次运行，Task 已创建后的编辑不改变快照。Connector/Skill
+当前权限在执行前重新校验，撤权优先于旧快照。
+
 这里的后台仍是当前 FastAPI 单进程内任务，不是持久任务队列。服务重启只将遗留
 运行安全标记为中断，不重新执行 CLI。账号、多机 Worker、自动重试和旧 CLI
 资源跨重启恢复仍不属于当前实现，不创建占位成功接口，也不展示伪造数据。
@@ -92,6 +108,10 @@ Skill 页面 -> Skill CRUD -> 软删除文本资料（不加载到 Runtime）
 - `backend/app/mcp/drafts.py`：任务草案、确认、过期、取消和幂等消费事务。
 - `backend/app/mcp/server.py`：官方 SDK MCP Server、Bearer 鉴权、Host/Origin
   校验和按轮工具过滤。
+- `backend/app/agents/service.py`：Agent CRUD、SuperAgent 初始化、Agent 锁、
+  Skill/Connector 绑定、执行配置解析和运行快照。
+- `backend/app/agents/drafts.py`：成员草案、确认、过期、幂等消费和首个 Session。
+- `backend/app/agents/materials.py`：角色/Skill 文件、索引、路径校验和清理。
 - `backend/app/skills/service.py`：Skill CRUD、字符/字节限制和软删除。
 - `backend/app/api/skills.py`：Skill 普通业务 API。
 - `backend/templates/`：研发和内容两套无敏感数据输入样例。
@@ -100,7 +120,9 @@ SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready`
 
 ### 前端
 
-- `frontend/src/App.tsx`：工作台、任务、Automation、Skill、工作成果、管理页面及壳层导航。
+- `frontend/src/App.tsx`：工作台、Agent、任务、Automation、Skill、Connector、
+  工作成果、管理页面及壳层导航。
+- `frontend/src/AgentsPage.tsx`：真实 Agent 列表、创建、编辑、软删除和打开聊天。
 - `frontend/src/TasksPage.tsx`：真实任务列表、创建、详情、轮询、文件与审阅。
 - `frontend/src/AutomationsPage.tsx`：计划列表、创建/编辑、服务端预览、启停、
   触发历史和中断核查。
@@ -108,7 +130,7 @@ SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready`
 - `frontend/src/ServiceStatus.tsx`：首屏检查一次就绪状态，支持失败后手动重试。
 - `frontend/src/api.ts`：使用相对 `/api` 路径的 Chat 与健康请求。
 - `frontend/src/ChatWorkbench.tsx`：真实会话、消息、发送、停止、任务草案确认/
-  取消/继续和真实 Task 链接。
+  取消/继续、成员草案确认/继续、Agent Session 切换和真实 Task/Agent 链接。
 - `frontend/src/sse.ts`：UTF-8 流解码与 SSE 拆包解析。
 - `frontend/src/styles.css`：参考静态 Demo 的三栏工作台、顶部导航和窄屏重排。
 - `frontend/src/App.test.tsx`：导航、Chat 主链、相对 API 和重试行为。
@@ -249,9 +271,12 @@ Codex 的输入 Token 包含缓存读取和缓存写入，适配器拆分未知/
 - 任务：真实创建、稳定队列、轮询详情、停止、事件、交付物、用量和人工审阅。
 - Automation：真实计划配置、一次性/五段 Cron、时区与 DST 预览、历史 Task
   跳转、重叠跳过和人工中断核查；`created` 只表示入队。
-- Skill：真实列表、新建、查看、编辑、删除确认和软删除；明确运行时不加载。
+- Skill：真实列表、新建、查看、编辑、删除确认和软删除；Agent 绑定后仅为
+  新运行准备受控文本资料，不执行也不保证模型遵循。
+- Agent：真实普通/SuperAgent 列表、创建、编辑、软删除、Skill/Connector 绑定，
+  打开当前 Session；成员草案和任务草案分别人工确认。
 - 工作成果：空状态，不使用 Demo 文件填充。
-- 管理：用户、Agent、模型、用量职责卡片，明确尚未登录且不读取企业数据。
+- 管理：用户、模型、用量职责卡片，明确尚未登录且不读取企业数据。
 
 ## 可扩展点
 

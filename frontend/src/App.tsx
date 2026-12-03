@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import AutomationsPage from "./AutomationsPage";
+import AgentsPage from "./AgentsPage";
 import ChatWorkbench from "./ChatWorkbench";
 import ConnectorsPage from "./ConnectorsPage";
 import SkillsPage from "./SkillsPage";
@@ -8,6 +9,7 @@ import TasksPage from "./TasksPage";
 
 type View =
   | "workbench"
+  | "agents"
   | "tasks"
   | "automations"
   | "skills"
@@ -17,6 +19,7 @@ type View =
 
 const NAVIGATION: Array<{ id: View; label: string }> = [
   { id: "workbench", label: "工作台" },
+  { id: "agents", label: "Agent" },
   { id: "tasks", label: "任务" },
   { id: "automations", label: "Automation" },
   { id: "skills", label: "Skill" },
@@ -31,6 +34,11 @@ function viewFromHash(): View {
   return NAVIGATION.some((item) => item.id === root)
     ? (root as View)
     : "workbench";
+}
+
+function agentFromHash(): string | null {
+  const query = window.location.hash.split("?")[1] || "";
+  return new URLSearchParams(query).get("agent");
 }
 
 function Later() {
@@ -58,8 +66,8 @@ function EmptyState({
   );
 }
 
-function Workbench() {
-  return <ChatWorkbench />;
+function Workbench({ agentId }: { agentId: string | null }) {
+  return <ChatWorkbench initialAgentId={agentId} />;
 }
 
 function ResultsPage() {
@@ -92,16 +100,11 @@ const ADMIN_ITEMS = [
   },
   {
     index: "02",
-    title: "Agent",
-    description: "数字员工与执行能力配置",
-  },
-  {
-    index: "03",
     title: "模型",
     description: "模型服务与路由配置",
   },
   {
-    index: "04",
+    index: "03",
     title: "用量",
     description: "运行用量与费用归因",
   },
@@ -144,9 +147,15 @@ function AdminPage() {
 
 export default function App() {
   const [view, setView] = useState<View>(viewFromHash);
+  const [activeAgentId, setActiveAgentId] = useState<string | null>(
+    agentFromHash,
+  );
 
   useEffect(() => {
-    const syncView = () => setView(viewFromHash());
+    const syncView = () => {
+      setView(viewFromHash());
+      setActiveAgentId(agentFromHash());
+    };
     window.addEventListener("popstate", syncView);
     window.addEventListener("hashchange", syncView);
     return () => {
@@ -166,7 +175,10 @@ export default function App() {
         <button
           className="brand"
           type="button"
-          onClick={() => navigate("workbench")}
+          onClick={() => {
+            setActiveAgentId(null);
+            navigate("workbench");
+          }}
           aria-label="进入 SuperAgent 工作台"
         >
           <span className="brand-mark" aria-hidden="true">
@@ -186,7 +198,12 @@ export default function App() {
                   : "topnav__item"
               }
               aria-current={view === item.id ? "page" : undefined}
-              onClick={() => navigate(item.id)}
+              onClick={() => {
+                if (item.id === "workbench") {
+                  setActiveAgentId(null);
+                }
+                navigate(item.id);
+              }}
             >
               {item.label}
             </button>
@@ -205,7 +222,20 @@ export default function App() {
       </header>
 
       <div className="app-body">
-        {view === "workbench" && <Workbench />}
+        {view === "workbench" && <Workbench agentId={activeAgentId} />}
+        {view === "agents" && (
+          <AgentsPage
+            onOpenAgent={(agentId) => {
+              setActiveAgentId(agentId);
+              setView("workbench");
+              window.history.replaceState(
+                null,
+                "",
+                `#/workbench?agent=${encodeURIComponent(agentId)}`,
+              );
+            }}
+          />
+        )}
         {view === "tasks" && <TasksPage />}
         {view === "automations" && <AutomationsPage />}
         {view === "skills" && <SkillsPage />}
