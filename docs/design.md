@@ -350,3 +350,37 @@ Mock CLI 子进程使用 SDK 的真实 HTTP MCP 客户端完成发现和调用�
 自动批准平台 MCP 工具；Codex shell sandbox 仍保持只读，不启用全局绕过。
 真实 Agent CLI 当前只支持 Codex，Mock 是测试替身。本机 Codex 已完成真实
 讨论轮 `prepare_task` 和确认后继续轮 `create_task` 全链路。
+
+## 外部 Connector（第 11 节）
+
+`app.connectors` 是外部 Streamable HTTP MCP 的领域边界：
+
+- `ConnectorService` 管理配置、版本、软删除、当前身份凭据、测试结果和调用
+  审计；配置/测试接口检查服务端管理身份，凭据接口只操作当前教学身份。
+- `ConnectorAddressPolicy` 同时用于创建、测试和运行。普通配置只允许 HTTPS，
+  拒绝 URL 凭据、查询、片段和非公网解析地址；受控测试/企业允许列表使用精确
+  主机和端口。
+- `ConnectorDiscoveryClient` 使用官方 SDK 的 Streamable HTTP 客户端完成
+  初始化与 `tools/list`。HTTP 传输固定已验证 IP，TLS 仍使用原主机名，禁止
+  重定向，并对工具名、描述、Schema 和数量做有界安全摘要。
+- `ConnectorCredentialCipher` 使用部署方提供的 Fernet 密钥和独立密钥版本。
+  数据库保存 `版本:密文`；令牌不进入响应、日志、Task/Chat 快照或 argv。
+
+Connector 的 `config_revision` 每次配置或启停变化递增；个人凭据的
+`credential_version` 每次保存/撤销/服务地址或认证方式变化递增。测试记录绑定
+Connector、身份、配置版本和凭据版本，显示时四项不匹配即为 `stale`。
+
+Chat 在 Reserve Run 的同一短事务中解析服务端 Chat 允许列表，保存配置/凭据
+版本和工具上限快照，只把完整内存配置交给 Runtime。Task 创建保存 Connector
+引用快照；执行前重新读取当前配置、任务身份凭据和最新成功发现，并与快照工具
+范围取交集。地址或认证方式改变时任务明确失败并要求重新确认，不自动切换。
+
+Mock CLI 通过 SDK 客户端读取环境中的受控外部 MCP 配置，按真实协议调用只读
+样例工具并输出不含参数/正文/令牌的 `tool` 事件。Codex 使用
+`mcp_servers.<name>.enabled_tools` 硬过滤工具，并通过独立环境变量提供 Bearer
+令牌。Chat/Task 只把实际观察到的工具名和结果类别写入调用记录；平台内置 MCP
+仍使用原有短期授权，外部 Connector 不能覆盖 `superagent`。
+
+页面提供列表、创建/编辑、启停、授权/替换/撤销、测试、工具摘要、调用事件和
+软删除。第三方 OAuth、stdio、飞书/Figma 专用适配器、Git 凭据和多实例凭据
+分发继续显示为未实现。

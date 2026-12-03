@@ -25,6 +25,7 @@ class RunStatus(StrEnum):
 class RunEventType(StrEnum):
     STARTED = "started"
     OUTPUT = "output"
+    TOOL = "tool"
     USAGE = "usage"
     ERROR = "error"
     FINISHED = "finished"
@@ -179,6 +180,16 @@ class RunResult:
 
 
 @dataclass(frozen=True)
+class ExternalMcpServerConfig:
+    connector_id: str
+    display_name: str
+    server_name: str
+    url: str
+    token: str | None = field(default=None, repr=False)
+    allowed_tools: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RunRequest:
     """A server-constructed request. User-controlled HTTP fields never map here."""
 
@@ -195,6 +206,7 @@ class RunRequest:
     mcp_token: str | None = None
     mcp_allowed_tools: tuple[str, ...] = ()
     mcp_draft_id: str | None = None
+    external_mcp_servers: tuple[ExternalMcpServerConfig, ...] = ()
     runtime_options: Mapping[str, str] = field(default_factory=dict)
     request_id: str | None = None
 
@@ -207,6 +219,7 @@ class AgentCapabilities:
     supports_session_resume: bool
     supports_configuration: bool
     returns_usage: bool
+    supports_external_mcp: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,6 +228,7 @@ class EnvironmentCapabilities:
     requires_external_service: bool
     provides_isolation: bool
     supports_session_resume: bool
+    supports_external_mcp: bool = False
 
 
 @dataclass(frozen=True)
@@ -263,6 +277,7 @@ class ParsedOutput:
     terminal_error: bool = True
     error_message: str | None = None
     raw_record: str | None = None
+    tool_event: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)

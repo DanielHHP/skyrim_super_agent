@@ -2,7 +2,8 @@
 
 SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化链路、第
 06 节插件化 CLI Runtime、第 07 节 Chat、第 08 节任务调度与 Watchdog、
-第 09 节 Automation，以及第 10 节平台 MCP、任务草案确认与 Skill 管理：
+第 09 节 Automation，以及第 10 节平台 MCP、任务草案确认与 Skill 管理。
+第 11 节在此基础上增加外部 Streamable HTTP MCP Connector 管理：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
@@ -124,6 +125,9 @@ Chat 并发占用、SSE 事件顺序、Local 续聊，以及 Task 的稳定排�
 现代协议和 legacy 初始化、工具发现与调用，并覆盖 Origin/鉴权、按轮工具过滤、
 草案确认/继续、会话忙碌、跨会话/跨身份、并发幂等、事务回滚、授权撤销、
 Chat 到真实 Task 链接、Skill CRUD/软删除和前端草案/Skill 页面。
+第 11 节测试另使用本地只读 MCP Server 验证无认证/个人令牌、真实
+`initialize` 与 `tools/list`、工具允许列表、Chat/Task 注入、调用事件、
+凭据密文和配置/凭据版本失效。
 
 ## Docker Compose
 
@@ -452,6 +456,109 @@ Mock 输出仍明确标记测试数据；它证明协议、授权和事务链路
 后端和前端。Compose 使用阿里云 PyPI 镜像构建后端；目前未拉取 GHCR 镜像，
 后续如使用则遵循项目决策中的南京大学镜像入口和固定版本标签要求。
 
+## 外部 Connector（第 11 节）
+
+### 使用方式
+
+迁移到 `0006` 后，在“Connector”页面创建 Streamable HTTP MCP 配置。新配置
+默认停用；个人令牌模式先通过授权接口保存令牌，再由服务端管理员明确启用并
+运行“测试并发现工具”。测试只执行 MCP 初始化与 `tools/list`，不会调用
+业务工具。空工具允许列表表示安全停用，即使发现成功也没有可执行工具。
+
+本地只读测试 MCP 可在另一终端启动：
+
+```bash
+cd backend
+uv run python -m app.connectors.test_server \
+  --host 127.0.0.1 --port 8765 --token local-connector-test-token
+```
+
+本机测试配置需要在 `.env` 中显式放行精确地址：
+
+```bash
+CONNECTOR_ALLOW_LOOPBACK_HTTP=true
+CONNECTOR_TEST_ALLOWED_HOSTS=127.0.0.1:8765
+```
+
+测试地址为 `http://127.0.0.1:8765/mcp`，个人令牌为
+`local-connector-test-token`。服务提供固定样例工具 `search_documents` 和
+`read_document`，返回内容明确标记为 Connector 样例资料。
+
+运行时不会自动注入所有连接。部署方通过服务端配置选择：
+
+```bash
+CONNECTOR_CHAT_ALLOWLIST=<connector-id>
+CONNECTOR_CHAT_REQUIRED=<connector-id>
+CONNECTOR_TASK_ALLOWLIST=<connector-id>
+CONNECTOR_TASK_REQUIRED=<connector-id>
+```
+
+空允许列表是默认安全状态。必需 Connector 不可用、授权缺失、测试过期或没有
+可用工具时，Chat/Task 在启动 Agent 前明确失败，不回退匿名或其他身份令牌。
+
+### 凭据与版本
+
+生成专用 Fernet 密钥并只放入未提交的 `.env` 或部署密钥系统：
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+```bash
+CONNECTOR_CREDENTIAL_KEY=<generated-key>
+CONNECTOR_CREDENTIAL_KEY_VERSION=v1
+```
+
+密钥缺失或无效时授权和运行返回安全错误，不会降级为明文。令牌不进入浏览器
+响应、数据库明文、argv、SSE、普通日志或 Task/Chat 配置快照。修改服务地址或
+认证方式会让该 Connector 的所有旧凭据失效；修改名称、描述或工具列表只推进
+配置版本并使测试过期。替换和本地撤销都会推进个人凭据版本。
+
+Task 创建时保存 Connector ID、配置版本、认证方式、服务地址和工具上限，不保存
+令牌。实际执行时重新解析当前配置、当前员工凭据和最新成功发现，并与任务快照
+取交集。服务地址或认证方式变化时任务以 `CONNECTOR_CONFIG_CHANGED` 失败，要求
+重新确认输入；权限增加不会扩大旧任务范围。
+
+### 地址与运行边界
+
+- 普通地址默认只允许 HTTPS，拒绝 URL 中的用户密码、查询参数、片段、
+  loopback、私网、链路本地、云元数据和解析后非公网地址。
+- 测试与运行共用同一地址策略；显式精确主机/端口允许列表只供部署方配置。
+  loopback HTTP 还必须显式启用测试开关。
+- 服务端发现客户端在连接时固定已验证的 IP，保持原主机名用于 TLS 校验，并
+  禁止 HTTP 重定向。
+- 工具描述、Schema 和返回内容均按不可信文本处理，不作为系统指令或 HTML
+  执行。
+- 当前单机教学身份可管理全部连接并持有自己的个人凭据。OAuth、stdio MCP、
+  企业 SSO、多人凭据分发、飞书/Figma 专用适配器和 Git 凭据注入未实现。
+- Local 不限制任意 CLI 命令出网；Docker Runtime 使用 `--network none`，因此
+  当前不会声称可在 Docker 任务中连接外部 MCP。第 14 节需要补充受控网络或
+  代理及等效隔离验证。
+
+停用、软删除和本地撤销会阻止新运行，但已启动 CLI 可能仍持有当次配置与令牌；
+本课不承诺立即撤销第三方已完成或正在进行的操作。需要立即终止时应停止对应
+Chat/Task 运行，并另行按第三方权限处置。
+
+### Connector 配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CONNECTOR_IDENTITY` | `local-dev-user` | 当前教学身份，不接受浏览器 owner |
+| `CONNECTOR_ADMIN_IDENTITY` | `local-dev-user` | 配置与测试管理身份 |
+| `CONNECTOR_CREDENTIAL_KEY` | 空 | Fernet 凭据密钥；空值禁止保存令牌 |
+| `CONNECTOR_CREDENTIAL_KEY_VERSION` | `v1` | 当前密钥版本 |
+| `CONNECTOR_ALLOW_LOOPBACK_HTTP` | `false` | 显式放行精确测试 HTTP 主机 |
+| `CONNECTOR_ALLOWED_HOSTS` | 空 | 企业内网精确主机/端口允许列表 |
+| `CONNECTOR_TEST_ALLOWED_HOSTS` | 空 | 受控测试精确主机/端口允许列表 |
+| `CONNECTOR_CONNECT_TIMEOUT_SECONDS` | `10` | 连接超时 |
+| `CONNECTOR_READ_TIMEOUT_SECONDS` | `30` | 读取和工具发现超时 |
+| `CONNECTOR_MAX_RESPONSE_BYTES` | `262144` | 单个 MCP SSE 事件上限 |
+| `CONNECTOR_MAX_TOOLS` | `200` | 单次发现工具数上限 |
+| `CONNECTOR_MAX_SCHEMA_BYTES` | `16384` | 单个输入 Schema 摘要上限 |
+| `CONNECTOR_CHAT_ALLOWLIST` | 空 | 服务端 Chat 注入允许列表 |
+| `CONNECTOR_TASK_ALLOWLIST` | 空 | 新 Task 快照允许列表 |
+| `..._REQUIRED` | 空 | 不可用时阻止启动的必需 Connector |
+
 ## Automation（第 09 节）
 
 ### 使用方式
@@ -618,6 +725,12 @@ Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表�
   SDK 协议响应，不使用普通业务响应包装。
 - `POST/GET /api/v1/skills`、`GET/PUT/DELETE /api/v1/skills/{id}`：
   Skill 创建、列表、详情、修改和软删除。
+- `POST/GET /api/v1/connectors`、`GET/PUT/DELETE /api/v1/connectors/{id}`：
+  Streamable HTTP MCP 配置和软删除。
+- `POST /api/v1/connectors/{id}/enable|disable|test`：显式启停和
+  MCP 初始化/工具发现；测试不调用业务工具。
+- `PUT/DELETE /api/v1/connectors/{id}/credential`：当前身份个人令牌的保存、
+  替换与本地撤销，不接受客户端 owner。
 - 每个请求由服务端生成 `request_id`，同时写入响应 JSON、`X-Request-ID` 响应头和 JSON 日志。
 - 空白或超长消息为 `422`；会话不存在为安全的 `404`；运行占用或阻塞为
   `409`。Task 的非法参数/游标为 `422`，不存在或无权访问为安全 `404`，
@@ -636,5 +749,11 @@ Codex 适配器默认使用只读沙箱；只有服务端允许的工具列表�
   可能的旧 Local 进程或 Docker 容器，再决定人工处置。
 - 测试库不存在：只在使用旧 MySQL 数据卷时需要手动创建，或按上文 `down -v` 的说明在明确同意删除旧数据后重建。
 - 端口冲突：选一个空闲端口并同步修改 Compose 映射、`.env` 或启动命令，不要终止无关进程。
+- Connector 报 `HTTPS_REQUIRED` / `ENDPOINT_NETWORK_DENIED`：为真实服务配置
+  HTTPS；本地测试只能精确放行用过的 loopback 主机和端口，不能关闭全局检查。
+- Connector 报 `CONNECTOR_CREDENTIAL_KEY_UNAVAILABLE`：补齐专用 Fernet 密钥；
+  不要复用数据库密码或提交真实密钥。
+- Connector 测试已成功但运行拒绝：检查配置/凭据版本是否已变化、工具允许列表
+  是否为空、服务端 Chat/Task 允许列表是否包含该 ID，以及必需项是否可用。
 
 项目设计、关键决策和本次验收结果见 [docs/README.md](docs/README.md)。

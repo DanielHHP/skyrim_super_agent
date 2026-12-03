@@ -114,6 +114,7 @@ export type ChatStreamEvent = {
     | "accepted"
     | "started"
     | "output"
+    | "tool"
     | "usage"
     | "error"
     | "finished";
@@ -725,5 +726,163 @@ export async function resolveAutomationOverlap(
       method: "POST",
       body: JSON.stringify(input),
     },
+  );
+}
+
+export type ConnectorTestStatus =
+  | "untested"
+  | "available"
+  | "stale"
+  | "disabled"
+  | "authorization_required"
+  | "unreachable"
+  | "protocol_error";
+
+export type ConnectorCredentialState =
+  | "not_required"
+  | "configured_unverified"
+  | "missing"
+  | "revoked";
+
+export type ConnectorTool = {
+  name: string;
+  title: string | null;
+  description: string | null;
+  input_schema: Record<string, unknown>;
+  read_only: boolean | null;
+  destructive: boolean | null;
+};
+
+export type ConnectorInvocation = {
+  tool_name: string;
+  result_category: string;
+  chat_run_id: string | null;
+  task_run_id: string | null;
+  called_at: string;
+};
+
+export type ConnectorSummary = {
+  connector_id: string;
+  name: string;
+  description: string;
+  protocol: "streamable_http";
+  endpoint: string | null;
+  auth_method: "none" | "personal_token";
+  enabled: boolean;
+  authorized: boolean;
+  credential_state: ConnectorCredentialState;
+  credential_version: number | null;
+  config_revision: number;
+  test_status: ConnectorTestStatus;
+  tested_at: string | null;
+  test_error_category: string | null;
+  allowed_tools: string[];
+  available_tools: ConnectorTool[];
+  usable_tool_count: number;
+  discovered_tools: ConnectorTool[];
+  sdk_version: string | null;
+  protocol_version: string | null;
+  server_name: string | null;
+  server_version: string | null;
+  is_builtin: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+  recent_invocations?: ConnectorInvocation[];
+};
+
+export type ConnectorInput = {
+  name: string;
+  description: string;
+  endpoint: string;
+  auth_method: "none" | "personal_token";
+  allowed_tools: string[];
+};
+
+export async function listConnectors(): Promise<ConnectorSummary[]> {
+  const data = await jsonRequest<{ connectors: ConnectorSummary[] }>(
+    "/api/v1/connectors",
+  );
+  return data.connectors;
+}
+
+export async function getConnector(
+  connectorId: string,
+): Promise<ConnectorSummary> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}`,
+  );
+}
+
+export async function createConnector(
+  input: ConnectorInput,
+): Promise<ConnectorSummary> {
+  return jsonRequest("/api/v1/connectors", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateConnector(
+  connectorId: string,
+  input: ConnectorInput,
+): Promise<ConnectorSummary> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function setConnectorEnabled(
+  connectorId: string,
+  enabled: boolean,
+): Promise<ConnectorSummary> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}/${
+      enabled ? "enable" : "disable"
+    }`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function saveConnectorCredential(
+  connectorId: string,
+  token: string,
+): Promise<ConnectorSummary> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}/credential`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ token }),
+    },
+  );
+}
+
+export async function revokeConnectorCredential(
+  connectorId: string,
+): Promise<ConnectorSummary> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}/credential`,
+    { method: "DELETE" },
+  );
+}
+
+export async function testConnector(
+  connectorId: string,
+): Promise<ConnectorSummary> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}/test`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function deleteConnector(
+  connectorId: string,
+): Promise<{ connector_id: string; deleted: boolean; deleted_at: string }> {
+  return jsonRequest(
+    `/api/v1/connectors/${encodeURIComponent(connectorId)}`,
+    { method: "DELETE" },
   );
 }

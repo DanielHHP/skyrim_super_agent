@@ -46,6 +46,7 @@ const REVIEW_LABELS: Record<ReviewStatus, string> = {
 const EVENT_LABELS: Record<string, string> = {
   started: "开始执行",
   output: "运行输出",
+  tool: "Connector 工具调用",
   warning: "提醒",
   error: "错误",
   finished: "执行结束",

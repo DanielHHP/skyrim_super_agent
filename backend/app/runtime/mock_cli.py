@@ -130,6 +130,201 @@ async def call_mcp(goal: str) -> dict[str, Any]:
             raise RuntimeError("MCP tool returned no structured result")
 
 
+def _structured_result(result: Any) -> dict[str, Any] | None:
+    structured = getattr(result, "structured_content", None)
+    if isinstance(structured, dict):
+        return structured
+    for item in getattr(result, "content", []):
+        if getattr(item, "type", None) == "text":
+            try:
+                parsed = json.loads(item.text)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+    return None
+
+
+async def call_external_connectors(goal: str) -> None:
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    raw = os.environ.get("SUPERAGENT_EXTERNAL_MCP_SERVERS", "[]")
+    try:
+        servers = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            "external MCP configuration is invalid"
+        ) from exc
+    if not isinstance(servers, list):
+        raise RuntimeError("external MCP configuration is invalid")
+
+    for server in servers:
+        if not isinstance(server, dict):
+            raise RuntimeError("external MCP server entry is invalid")
+        connector_id = str(server.get("connector_id") or "")
+        server_name = str(server.get("server_name") or "")
+        display_name = str(server.get("display_name") or connector_id)
+        url = str(server.get("url") or "")
+        token = server.get("token")
+        allowed = {
+            str(item)
+            for item in server.get("allowed_tools", [])
+            if isinstance(item, str)
+        }
+        if (
+            not connector_id
+            or not server_name
+            or not url
+            or not allowed
+            or not (token is None or isinstance(token, str))
+        ):
+            raise RuntimeError("external MCP server entry is invalid")
+        headers = (
+            {"Authorization": f"Bearer {token}"}
+            if token
+            else {}
+        )
+        mock_output(
+            f"Mock 正在通过真实 MCP 协议连接外部 Connector：{display_name}。"
+        )
+        try:
+            async with httpx2.AsyncClient(
+                headers=headers,
+                trust_env=False,
+            ) as http_client:
+                transport = streamable_http_client(
+                    url,
+                    http_client=http_client,
+                    terminate_on_close=False,
+                )
+                async with Client(transport, raise_exceptions=True) as client:
+                    listing = await client.list_tools()
+                    visible = {tool.name for tool in listing.tools}
+                    missing = allowed - visible
+                    if missing:
+                        raise RuntimeError(
+                            "external MCP allowed tool was not discovered"
+                        )
+
+                    if "search_documents" in allowed:
+                        result = await client.call_tool(
+                            "search_documents",
+                            {"query": goal.strip()[:120] or "会员"},
+                        )
+                        if result.is_error:
+                            raise RuntimeError(
+                                "external MCP search tool failed"
+                            )
+                        emit(
+                            {
+                                "type": "mock",
+                                "event": "tool",
+                                "connector_id": connector_id,
+                                "server_name": server_name,
+                                "tool_name": "search_documents",
+                                "result_category": "success",
+                                "test_data": True,
+                            }
+                        )
+                        payload = _structured_result(result)
+                        if payload:
+                            mock_output(
+                                "外部 Connector 真实协议返回（样例资料）："
+                                + json.dumps(
+                                    payload,
+                                    ensure_ascii=False,
+                                )[:1200]
+                            )
+                            documents = payload.get("documents")
+                            if (
+                                "read_document" in allowed
+                                and isinstance(documents, list)
+                                and documents
+                                and isinstance(documents[0], dict)
+                                and documents[0].get("id")
+                            ):
+                                document_id = str(documents[0]["id"])
+                                read = await client.call_tool(
+                                    "read_document",
+                                    {"document_id": document_id},
+                                )
+                                if read.is_error:
+                                    raise RuntimeError(
+                                        "external MCP read tool failed"
+                                    )
+                                emit(
+                                    {
+                                        "type": "mock",
+                                        "event": "tool",
+                                        "connector_id": connector_id,
+                                        "server_name": server_name,
+                                        "tool_name": "read_document",
+                                        "result_category": "success",
+                                        "test_data": True,
+                                    }
+                                )
+                                read_payload = _structured_result(read)
+                                if read_payload:
+                                    mock_output(
+                                        "外部 Connector 文档正文（样例资料）："
+                                        + json.dumps(
+                                            read_payload,
+                                            ensure_ascii=False,
+                                        )[:1200]
+                                    )
+                    elif "read_document" in allowed:
+                        result = await client.call_tool(
+                            "read_document",
+                            {"document_id": "SRC-101"},
+                        )
+                        if result.is_error:
+                            raise RuntimeError(
+                                "external MCP read tool failed"
+                            )
+                        emit(
+                            {
+                                "type": "mock",
+                                "event": "tool",
+                                "connector_id": connector_id,
+                                "server_name": server_name,
+                                "tool_name": "read_document",
+                                "result_category": "success",
+                                "test_data": True,
+                            }
+                        )
+                        payload = _structured_result(result)
+                        if payload:
+                            mock_output(
+                                "外部 Connector 真实协议返回（样例资料）："
+                                + json.dumps(
+                                    payload,
+                                    ensure_ascii=False,
+                                )[:1200]
+                            )
+                    else:
+                        mock_output(
+                            f"Connector {display_name} 已发现工具，但 Mock "
+                            "只自动调用样例只读工具。"
+                        )
+        except Exception as exc:
+            emit(
+                {
+                    "type": "mock",
+                    "event": "tool",
+                    "connector_id": connector_id,
+                    "server_name": server_name,
+                    "tool_name": "tools/list",
+                    "result_category": "error",
+                    "test_data": True,
+                }
+            )
+            raise RuntimeError(
+                f"external MCP connector {display_name} failed"
+            ) from exc
+
+
 def run(args: argparse.Namespace, goal: str) -> int:
     session_id = args.resume_session or args.session_id
     if args.task_mode:
@@ -175,6 +370,25 @@ def run(args: argparse.Namespace, goal: str) -> int:
                 }
             )
             return 4
+
+    if os.environ.get("SUPERAGENT_EXTERNAL_MCP_SERVERS"):
+        try:
+            asyncio.run(call_external_connectors(goal))
+        except Exception as exc:
+            mock_output(
+                "外部 Connector MCP 协议调用失败（Mock 测试数据）："
+                + str(exc)[:300]
+            )
+            emit(
+                {
+                    "type": "mock",
+                    "event": "finished",
+                    "test_data": True,
+                    "is_error": True,
+                    "result": "外部 Connector 调用失败，未伪造工具结果。",
+                }
+            )
+            return 5
 
     if args.scenario == "slow":
         mock_output("Mock 慢输出开始（测试数据）。")

@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -116,6 +117,25 @@ class Settings(BaseSettings):
     skill_max_name_chars: int = 200
     skill_max_description_chars: int = 1000
     skill_max_content_bytes: int = 200 * 1024
+
+    connector_identity: str = "local-dev-user"
+    connector_admin_identity: str = "local-dev-user"
+    connector_credential_key: SecretStr = SecretStr("")
+    connector_credential_key_version: str = "v1"
+    connector_allow_loopback_http: bool = False
+    connector_allowed_hosts: str = ""
+    connector_test_allowed_hosts: str = ""
+    connector_connect_timeout_seconds: float = 10
+    connector_read_timeout_seconds: float = 30
+    connector_max_response_bytes: int = 256 * 1024
+    connector_max_tools: int = 200
+    connector_max_tool_description_chars: int = 1000
+    connector_max_schema_bytes: int = 16 * 1024
+    connector_max_token_bytes: int = 8 * 1024
+    connector_chat_allowlist: str = ""
+    connector_chat_required: str = ""
+    connector_task_allowlist: str = ""
+    connector_task_required: str = ""
 
     def database_url(self) -> URL:
         return URL.create(

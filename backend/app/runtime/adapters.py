@@ -128,6 +128,19 @@ class MockOutputParser(OutputParser):
             if not isinstance(raw_usage, dict):
                 raise ProtocolError("mock_usage_missing")
             return [ParsedOutput(usage=_mock_usage(raw_usage))]
+        if event == "tool":
+            return [
+                ParsedOutput(
+                    tool_event={
+                        "connector_id": record.get("connector_id"),
+                        "server_name": record.get("server_name"),
+                        "tool_name": record.get("tool_name"),
+                        "result_category": record.get(
+                            "result_category", "error"
+                        ),
+                    }
+                )
+            ]
         if event == "finished":
             if self.result_seen:
                 raise ProtocolError("mock_duplicate_finished")
@@ -195,6 +208,27 @@ class CodexOutputParser(OutputParser):
                     return []
                 self._last_agent_message = text
                 return [ParsedOutput(output=text)]
+            if item_type == "mcp_tool_call":
+                status = item.get("status")
+                is_error = item.get("isError")
+                category = (
+                    "success"
+                    if status in {"completed", "success"}
+                    or (status is None and is_error is False)
+                    else "denied"
+                    if status == "denied"
+                    else "error"
+                )
+                return [
+                    ParsedOutput(
+                        tool_event={
+                            "connector_id": None,
+                            "server_name": item.get("server"),
+                            "tool_name": item.get("tool"),
+                            "result_category": category,
+                        }
+                    )
+                ]
             # Reasoning is model-internal. Tool items and configuration
             # warnings are not part of the 06 display/result contract.
             known_item_types = {
@@ -202,7 +236,6 @@ class CodexOutputParser(OutputParser):
                 "error",
                 "command_execution",
                 "file_change",
-                "mcp_tool_call",
                 "web_search",
             }
             if (
@@ -377,6 +410,7 @@ class MockAgentAdapter(AgentAdapter):
             supports_session_resume=True,
             supports_configuration=True,
             returns_usage=True,
+            supports_external_mcp=True,
         ),
     )
 
@@ -464,6 +498,22 @@ class MockAgentAdapter(AgentAdapter):
                     ),
                 }
             )
+        if request.external_mcp_servers:
+            env["SUPERAGENT_EXTERNAL_MCP_SERVERS"] = json.dumps(
+                [
+                    {
+                        "connector_id": server.connector_id,
+                        "display_name": server.display_name,
+                        "server_name": server.server_name,
+                        "url": server.url,
+                        "token": server.token,
+                        "allowed_tools": list(server.allowed_tools),
+                    }
+                    for server in request.external_mcp_servers
+                ],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
         description = (
             "mock-cli",
             "local-python" if environment == "local" else "container-python",
@@ -511,6 +561,7 @@ class CodexAgentAdapter(AgentAdapter):
             supports_session_resume=True,
             supports_configuration=True,
             returns_usage=True,
+            supports_external_mcp=True,
         ),
     )
 
@@ -575,6 +626,38 @@ class CodexAgentAdapter(AgentAdapter):
                     + json.dumps("approve"),
                 ]
             )
+        external_environment: dict[str, str] = {}
+        for server in request.external_mcp_servers:
+            prefix = f"mcp_servers.{server.server_name}"
+            args.extend(
+                [
+                    "-c",
+                    f"{prefix}.url={json.dumps(server.url)}",
+                    "-c",
+                    f"{prefix}.enabled_tools="
+                    + json.dumps(list(server.allowed_tools)),
+                    "-c",
+                    f"{prefix}.tool_timeout_sec=60",
+                    "-c",
+                    f"{prefix}.startup_timeout_sec=20",
+                    "-c",
+                    f"{prefix}.default_tools_approval_mode="
+                    + json.dumps("approve"),
+                ]
+            )
+            if server.token:
+                token_var = (
+                    "SUPERAGENT_CONNECTOR_TOKEN_"
+                    + server.server_name.upper()
+                )
+                args.extend(
+                    [
+                        "-c",
+                        f"{prefix}.bearer_token_env_var="
+                        + json.dumps(token_var),
+                    ]
+                )
+                external_environment[token_var] = server.token
         if request.session_ref:
             args.extend(
                 ["resume", "-m", request.model_id]
@@ -593,6 +676,7 @@ class CodexAgentAdapter(AgentAdapter):
             else self.config.codex_docker_program
         )
         environment_values: dict[str, str] = {}
+        environment_values.update(external_environment)
         if request.mcp_server_url and request.mcp_token:
             environment_values.update(
                 {
@@ -625,6 +709,7 @@ class CodexAgentAdapter(AgentAdapter):
                 "local-executable"
                 if environment == "local"
                 else "container-executable",
+                f"external-mcp:{len(request.external_mcp_servers)}",
             ),
         )
 

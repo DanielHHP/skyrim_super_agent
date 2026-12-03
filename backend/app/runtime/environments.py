@@ -276,6 +276,7 @@ class LocalEnvironment(ExecutionEnvironment):
         requires_external_service=False,
         provides_isolation=False,
         supports_session_resume=True,
+        supports_external_mcp=True,
     )
 
     def __init__(self, config: Any) -> None:
@@ -489,6 +490,7 @@ class DockerEnvironment(ExecutionEnvironment):
         requires_external_service=True,
         provides_isolation=False,
         supports_session_resume=False,
+        supports_external_mcp=False,
     )
 
     def __init__(self, config: Any) -> None:

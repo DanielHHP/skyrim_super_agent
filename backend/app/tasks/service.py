@@ -12,6 +12,8 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from app.connectors.errors import ConnectorServiceError
+from app.connectors.service import ConnectorService
 from app.core.config import Settings
 from app.db.models import (
     ChatSessionRecord,
@@ -28,6 +30,7 @@ from app.runtime.models import (
     RunResult,
     RunStatus,
     RuntimeSubmissionError,
+    ExternalMcpServerConfig,
     Usage,
     utc_now,
 )
@@ -49,7 +52,14 @@ TERMINAL_TASK_STATUSES = {
     "interrupted",
 }
 ACTIVE_RUN_STATUSES = {"starting", "running", "stopping"}
-FINAL_EVENT_TYPES = {"started", "output", "warning", "error", "finished"}
+FINAL_EVENT_TYPES = {
+    "started",
+    "output",
+    "tool",
+    "warning",
+    "error",
+    "finished",
+}
 
 
 def _utc_naive() -> datetime:
@@ -232,6 +242,7 @@ class TrackedRun:
     error_code: str | None = None
     error_message: str | None = None
     started_at: datetime | None = None
+    external_servers: tuple[ExternalMcpServerConfig, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -284,10 +295,12 @@ class TaskService:
         settings: Settings,
         runtime: RuntimeManager,
         session_factory: Any,
+        connectors: ConnectorService,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
+        self.connectors = connectors
         self.identity = settings.task_identity.strip()
         self.templates = InputTemplateCatalog(
             Path(settings.task_template_root)
@@ -738,6 +751,9 @@ class TaskService:
         task_id = str(uuid.uuid4())
         now = _utc_naive()
         config = self._config_snapshot(prepared.template)
+        config["external_connectors"] = (
+            self.connectors.task_snapshots_sync(database)
+        )
         if agent_id:
             config["agent_id"] = agent_id
         database.add(
@@ -1406,6 +1422,14 @@ class TaskService:
             if stop_requested:
                 await self._request_stop(tracked, "user")
 
+            try:
+                prepared_connectors = await asyncio.to_thread(
+                    self._prepare_connectors_sync,
+                    tracked.claimed.config_snapshot,
+                )
+            except ConnectorServiceError as exc:
+                raise TaskExecutionError(exc.code, exc.message) from exc
+            tracked.external_servers = prepared_connectors.servers
             request = RunRequest(
                 goal=self._execution_goal(tracked.claimed),
                 workspace=tracked.workspace,
@@ -1414,6 +1438,7 @@ class TaskService:
                 timeout_seconds=self.runtime.config.default_timeout_seconds,
                 model_id=tracked.claimed.model,
                 allowed_tools=self._allowed_tools(),
+                external_mcp_servers=prepared_connectors.servers,
                 runtime_options=self._runtime_options_for_task(tracked.claimed),
                 request_id=f"task-{tracked.claimed.run_id}",
             )
@@ -1500,7 +1525,11 @@ class TaskService:
                         cleanup_confirmed = False
         except TaskExecutionError as exc:
             tracked.error_category = (
-                "workspace" if "WORKSPACE" in exc.code else "artifact"
+                "connector"
+                if exc.code.startswith("CONNECTOR_")
+                else "workspace"
+                if "WORKSPACE" in exc.code
+                else "artifact"
             )
             tracked.error_code = exc.code
             tracked.error_message = _sanitize_text(exc.message)
@@ -1583,6 +1612,34 @@ class TaskService:
                                 event.timestamp,
                                 False,
                             )
+                    elif event.type == RunEventType.TOOL:
+                        event_data = dict(event.data)
+                        await asyncio.to_thread(
+                            self.connectors.record_tool_event_sync,
+                            actor=self.identity,
+                            servers=tracked.external_servers,
+                            event=event_data,
+                            chat_run_id=None,
+                            task_run_id=tracked.claimed.run_id,
+                        )
+                        connector_id = str(
+                            event_data.get("connector_id") or "connector"
+                        )[:80]
+                        tool_name = str(
+                            event_data.get("tool_name") or "unknown"
+                        )[:128]
+                        category = str(
+                            event_data.get("result_category") or "error"
+                        )[:32]
+                        await asyncio.to_thread(
+                            self._record_event_sync,
+                            tracked.claimed.run_id,
+                            "tool",
+                            f"{connector_id} · {tool_name} · {category}",
+                            False,
+                            event.timestamp,
+                            False,
+                        )
                     elif event.type == RunEventType.USAGE:
                         raw_usage = event.data.get("usage")
                         if isinstance(raw_usage, dict):
@@ -1666,6 +1723,16 @@ class TaskService:
             for item in self.settings.task_allowed_tools.split(",")
             if item.strip()
         )
+
+    def _prepare_connectors_sync(
+        self, config_snapshot: dict[str, Any]
+    ) -> Any:
+        snapshots = config_snapshot.get("external_connectors")
+        with self.session_factory() as database:
+            return self.connectors.prepare_task_sync(
+                database,
+                snapshots if isinstance(snapshots, list) else [],
+            )
 
     def _runtime_options_for_task(
         self, claimed: ClaimedTask

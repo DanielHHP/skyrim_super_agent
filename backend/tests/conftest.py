@@ -3,6 +3,7 @@ import socket
 import threading
 import time
 import uuid
+import base64
 from datetime import datetime, timezone
 
 import pytest
@@ -25,6 +26,12 @@ from app.db.session import get_engine, get_session_factory
 
 # Must be set before the application creates its cached runtime settings.
 os.environ["DB_NAME"] = Settings().test_db_name
+os.environ.setdefault(
+    "CONNECTOR_CREDENTIAL_KEY",
+    base64.urlsafe_b64encode(
+        b"connector-test-key-32-bytes-0001"
+    ).decode("ascii"),
+)
 
 
 def reset_caches() -> None:
@@ -62,6 +69,8 @@ def client(monkeypatch):
     monkeypatch.setenv(
         "MCP_SERVER_URL", f"http://127.0.0.1:{port}/mcp"
     )
+    monkeypatch.setenv("CONNECTOR_ALLOW_LOOPBACK_HTTP", "true")
+    monkeypatch.setenv("CONNECTOR_TEST_ALLOWED_HOSTS", "127.0.0.1")
     reset_caches()
     with TestClient(
         create_app(),
@@ -95,6 +104,56 @@ def client(monkeypatch):
         get_engine().dispose()
     finally:
         reset_caches()
+
+
+@pytest.fixture
+def external_mcp_server():
+    from app.connectors.test_server import create_test_server
+
+    token = "connector-test-token"
+    servers: list[tuple[uvicorn.Server, threading.Thread, int]] = []
+
+    def start(expected_token: str | None) -> int:
+        port = _free_port()
+        server_app, _mcp_server = create_test_server(
+            expected_token=expected_token
+        )
+        server = uvicorn.Server(
+            uvicorn.Config(
+                server_app,
+                host="127.0.0.1",
+                port=port,
+                lifespan="on",
+                log_level="critical",
+            )
+        )
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.02)
+        if not server.started:
+            server.should_exit = True
+            raise RuntimeError("external MCP test server did not start")
+        servers.append((server, thread, port))
+        return port
+
+    auth_port = start(token)
+    no_auth_port = start(None)
+    try:
+        yield {
+            "url": f"http://127.0.0.1:{auth_port}/mcp",
+            "no_auth_url": f"http://127.0.0.1:{no_auth_port}/mcp",
+            "redirect_url": f"http://127.0.0.1:{no_auth_port}/redirect",
+            "slow_url": f"http://127.0.0.1:{no_auth_port}/slow",
+            "token": token,
+        }
+    finally:
+        for server, _thread, _port in servers:
+            server.should_exit = True
+        for _server, thread, _port in servers:
+            thread.join(timeout=5)
 
 
 @pytest.fixture

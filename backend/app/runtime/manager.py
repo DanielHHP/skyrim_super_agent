@@ -258,6 +258,24 @@ class RuntimeManager:
                     "session resume",
                 )
 
+        if (
+            request.external_mcp_servers
+            and not adapter.capabilities.supports_external_mcp
+        ):
+            raise RuntimeSubmissionError(
+                "EXTERNAL_MCP_UNSUPPORTED",
+                f"adapter {adapter_name} cannot safely inject external MCP",
+            )
+        if (
+            request.external_mcp_servers
+            and not environment.capabilities.supports_external_mcp
+        ):
+            raise RuntimeSubmissionError(
+                "EXTERNAL_MCP_ENVIRONMENT_UNSUPPORTED",
+                f"environment {environment_name} has no approved external MCP "
+                "network boundary",
+            )
+
         adapter.validate_request(request)
         workspace = await asyncio.to_thread(
             environment.validate_workspace, Path(request.workspace)
@@ -643,6 +661,11 @@ class RuntimeManager:
                     RunEventType.USAGE,
                     data={"usage": output.usage.to_dict()},
                 )
+        if output.tool_event is not None and control.output_visible:
+            control.channel.emit(
+                RunEventType.TOOL,
+                data=dict(output.tool_event),
+            )
         if output.output and control.output_visible:
             self._emit_output(
                 control,

@@ -5,6 +5,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -812,6 +813,221 @@ class McpAuditRecord(Base):
     )
     task_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True
+    )
+    called_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class ConnectorRecord(Base):
+    __tablename__ = "connectors"
+    __table_args__ = (
+        CheckConstraint(
+            "protocol = 'streamable_http'",
+            name="ck_connectors_protocol",
+        ),
+        CheckConstraint(
+            "auth_method IN ('none', 'personal_token')",
+            name="ck_connectors_auth_method",
+        ),
+        CheckConstraint(
+            "config_revision > 0",
+            name="ck_connectors_config_revision",
+        ),
+        Index("ix_connectors_deleted_enabled", "deleted_at", "enabled"),
+        Index("ix_connectors_updated", "updated_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(
+        String(1000), nullable=False, default=""
+    )
+    protocol: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="streamable_http"
+    )
+    endpoint: Mapped[str] = mapped_column(String(2048), nullable=False)
+    auth_method: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="none"
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    allowed_tools: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    config_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    deleted_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ConnectorCredentialRecord(Base):
+    __tablename__ = "connector_credentials"
+    __table_args__ = (
+        CheckConstraint(
+            "credential_version > 0",
+            name="ck_connector_credentials_version",
+        ),
+        UniqueConstraint(
+            "connector_id",
+            "owner_identity",
+            name="uq_connector_credentials_owner",
+        ),
+        Index(
+            "ix_connector_credentials_connector",
+            "connector_id",
+            "updated_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True
+    )
+    connector_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("connectors.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    secret_cipher: Mapped[str | None] = mapped_column(
+        ChatContent, nullable=True
+    )
+    key_version: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+    credential_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    account_label: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ConnectorTestRecord(Base):
+    __tablename__ = "connector_tests"
+    __table_args__ = (
+        UniqueConstraint(
+            "connector_id",
+            "actor_identity",
+            name="uq_connector_tests_actor",
+        ),
+        Index(
+            "ix_connector_tests_status",
+            "connector_id",
+            "status",
+            "checked_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True
+    )
+    connector_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("connectors.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    actor_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    config_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    credential_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    discovered_tools: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    tool_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    sdk_version: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    protocol_version: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    server_name: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    server_version: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    error_category: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+
+
+class ConnectorToolInvocationRecord(Base):
+    __tablename__ = "connector_tool_invocations"
+    __table_args__ = (
+        Index(
+            "ix_connector_invocations_connector_called",
+            "connector_id",
+            "called_at",
+        ),
+        Index(
+            "ix_connector_invocations_actor_called",
+            "actor_identity",
+            "called_at",
+        ),
+        Index("ix_connector_invocations_chat_run", "chat_run_id"),
+        Index("ix_connector_invocations_task_run", "task_run_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    connector_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    actor_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    chat_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    task_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    result_category: Mapped[str] = mapped_column(
+        String(32), nullable=False
     )
     called_at: Mapped[datetime] = mapped_column(
         ChatDateTime, server_default=func.now(), nullable=False

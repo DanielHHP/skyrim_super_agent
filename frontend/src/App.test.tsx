@@ -47,6 +47,9 @@ function defaultFetch(input: RequestInfo | URL): Promise<Response> {
   if (path.endsWith("/skills")) {
     return Promise.resolve(jsonResponse({ skills: [] }));
   }
+  if (path.endsWith("/connectors")) {
+    return Promise.resolve(jsonResponse({ connectors: [] }));
+  }
   if (path.endsWith("/input-templates")) {
     return Promise.resolve(jsonResponse({ templates: [] }));
   }
@@ -78,6 +81,12 @@ describe("application shell", () => {
       screen.getByRole("heading", { name: "Skill 管理" }),
     ).toBeVisible();
     expect(await screen.findByText("暂无 Skill")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connector" }));
+    expect(
+      screen.getByRole("heading", { name: "外部 Connector" }),
+    ).toBeVisible();
+    expect(await screen.findByText("连接列表")).toBeVisible();
 
     fireEvent.click(
       screen.getByRole("button", { name: "工作成果" }),
@@ -125,6 +134,9 @@ describe("application shell", () => {
       }
       if (path.endsWith("/skills")) {
         return Promise.resolve(jsonResponse({ skills: [] }));
+      }
+      if (path.endsWith("/connectors")) {
+        return Promise.resolve(jsonResponse({ connectors: [] }));
       }
       throw new Error(`unexpected request: ${path}`);
     });

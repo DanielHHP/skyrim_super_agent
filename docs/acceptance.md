@@ -501,3 +501,43 @@ Task 自动化覆盖：
 ## 页面验证截图
 
 验收期间生成的截图位于被 Git 忽略的 `run/` 目录：桌面工作台、390px 窄屏、数据库不可用和恢复状态。截图不作为源码交付物提交。
+
+## 第 11 节：外部 Connector
+
+### 自动化结果
+
+| 项目 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端全量测试 | `backend: ../.tools/uv run pytest -q` | 110 passed，1 个 Docker 集成项按环境跳过 |
+| 前端测试 | `frontend: npm test` | 15 passed |
+| 前端构建 | `frontend: npm run build` | TypeScript + Vite 通过 |
+| 空库迁移 | `test_migration.py` | 到 `0006`、表结构/降级/再次升级通过 |
+| 迁移一致性 | `backend: alembic upgrade head && alembic check` | head；无新升级操作 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过；基础镜像 AWS Public ECR，PyPI 使用阿里云镜像 |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+| Compose 迁移与启动 | `docker compose run --rm backend alembic upgrade head` 后启动 backend/frontend | MySQL/backend/frontend 健康 |
+| Compose 页面链路 | Nginx `8080` 请求 ready 与 Connector 列表 | `200`，返回内置 Connector，服务日志无凭据 |
+
+Connector 测试实际使用本地受控 MCP Server：
+
+- 无认证与 Bearer 个人令牌两种配置；
+- 官方 SDK 真实初始化与 `tools/list`，没有执行连接测试业务工具；
+- 无效令牌归类为 `authorization_required/remote_unauthorized`；
+- 空允许列表发现成功但 `usable_tool_count=0`；
+- 配置与凭据版本变化使旧测试 `stale`；
+- 令牌密文保存、响应/快照/SSE 不含明文，本地撤销不宣称远端撤销；
+- loopback/私网/链路本地/元数据地址和 HTTP 默认拒绝；
+- Codex 命令含 `enabled_tools`，令牌只进入命名环境变量，不进入 argv；
+- Mock Chat 和 Task 经真实 MCP 协议调用 `search_documents`、
+  `read_document`，页面收到真实样例结果并记录两次工具事件；
+- Task 快照只保存 Connector ID/版本/地址/认证方式/工具上限，执行时重新解析
+  当前凭据和成功发现。
+
+### 端到端边界
+
+本机 Local 已验证 Mock CLI → Runtime → Streamable HTTP MCP → 只读测试工具。
+Compose 后端容器内 Local 的网络命名空间与宿主机不同；当前 Docker Runtime
+固定 `--network none`，因此没有在 Compose/Docker 中执行外部 Connector。
+真实 Codex 外部 Connector、GitHub 个人令牌、飞书和 Figma 未在本次执行，
+不把本地 Mock 协议通过写成这些服务已接通。

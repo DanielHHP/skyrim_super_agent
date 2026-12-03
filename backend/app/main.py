@@ -8,6 +8,7 @@ from app.api.errors import register_error_handlers
 from app.api.router import api_router
 from app.automation.service import AutomationService
 from app.chat.service import ChatService
+from app.connectors.service import ConnectorService
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
@@ -30,6 +31,10 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     runtime = RuntimeManager.from_settings(settings)
     mcp_platform: McpPlatform = app.state.mcp_platform
+    connector_service = ConnectorService(
+        settings=settings,
+        session_factory=get_session_factory(),
+    )
     try:
         await asyncio.to_thread(mcp_platform.grants.revoke_all)
     except Exception as exc:
@@ -42,11 +47,13 @@ async def lifespan(app: FastAPI):
         runtime=runtime,
         session_factory=get_session_factory(),
         mcp_platform=mcp_platform,
+        connectors=connector_service,
     )
     task_service = TaskService(
         settings=settings,
         runtime=runtime,
         session_factory=get_session_factory(),
+        connectors=connector_service,
     )
     mcp_platform.bind(task_service)
     skill_service = SkillService(
@@ -63,6 +70,7 @@ async def lifespan(app: FastAPI):
     app.state.task_service = task_service
     app.state.automation_service = automation_service
     app.state.skill_service = skill_service
+    app.state.connector_service = connector_service
     await task_service.start()
     await automation_service.start()
     async with app.state.mcp_session_manager.run():

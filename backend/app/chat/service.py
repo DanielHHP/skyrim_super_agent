@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from app.chat.errors import ChatServiceError
 from app.chat.stream import ChatDisplayQueue, ChatStreamEvent
+from app.connectors.service import ConnectorService
 from app.core.config import Settings
 from app.db.models import (
     ChatCliSessionRecord,
@@ -37,6 +38,7 @@ from app.runtime.models import (
     RunResult,
     RunStatus,
     RuntimeSubmissionError,
+    ExternalMcpServerConfig,
     utc_now,
 )
 
@@ -80,6 +82,8 @@ class ReservedChatRun:
     mcp_token: str | None = None
     mcp_draft_id: str | None = None
     request_id: str | None = None
+    external_snapshots: tuple[dict[str, Any], ...] = ()
+    external_mcp_servers: tuple[ExternalMcpServerConfig, ...] = ()
 
 
 @dataclass
@@ -258,11 +262,13 @@ class ChatService:
         runtime: RuntimeManager,
         session_factory: Any,
         mcp_platform: McpPlatform,
+        connectors: ConnectorService,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
         self.mcp_platform = mcp_platform
+        self.connectors = connectors
         self.mcp_grants: McpGrantService = mcp_platform.grants
         self.identity = settings.chat_identity.strip()
         positive = {
@@ -311,6 +317,12 @@ class ChatService:
             "adapter": self._current_adapter(),
             "environment": self._current_environment(),
             "model_id": self._current_model(),
+            "external_connector_ids": list(
+                self.connectors.chat_allowlist
+            ),
+            "required_external_connector_ids": list(
+                self.connectors.chat_required
+            ),
         }
 
     async def ensure_recovered(self) -> None:
@@ -609,6 +621,7 @@ class ChatService:
                     else DISCUSSION_TOOLS
                 ),
                 mcp_draft_id=reserved.mcp_draft_id,
+                external_mcp_servers=reserved.external_mcp_servers,
                 request_id=reserved.request_id,
             )
             try:
@@ -680,6 +693,35 @@ class ChatService:
                             "usage",
                             tracker.usage.to_dict() or {},
                         )
+                elif runtime_event.type == RunEventType.TOOL:
+                    event_data = dict(runtime_event.data)
+                    try:
+                        await asyncio.to_thread(
+                            self.connectors.record_tool_event_sync,
+                            actor=self.identity,
+                            servers=reserved.external_mcp_servers,
+                            event=event_data,
+                            chat_run_id=reserved.run_id,
+                            task_run_id=None,
+                        )
+                    except Exception as exc:
+                        self._log_transient_persistence_error(
+                            reserved.run_id, exc
+                        )
+                    self._publish_chat_event(
+                        tracker,
+                        "tool",
+                        {
+                            "connector_id": event_data.get(
+                                "connector_id"
+                            ),
+                            "server_name": event_data.get("server_name"),
+                            "tool_name": event_data.get("tool_name"),
+                            "result_category": event_data.get(
+                                "result_category", "error"
+                            ),
+                        },
+                    )
                 elif runtime_event.type == RunEventType.ERROR:
                     tracker.error_code = self._safe_error_code(
                         runtime_event.data.get("code")
@@ -1197,12 +1239,23 @@ class ChatService:
             if conflict is not None:
                 pass
             elif any(
-                stored_config.get(key) != current_config.get(key)
+                stored_config.get(
+                    key,
+                    []
+                    if key in {
+                        "external_connector_ids",
+                        "required_external_connector_ids",
+                    }
+                    else None,
+                )
+                != current_config.get(key)
                 for key in (
                     "agent_id",
                     "adapter",
                     "environment",
                     "model_id",
+                    "external_connector_ids",
+                    "required_external_connector_ids",
                 )
             ):
                 session.status = "blocked"
@@ -1267,6 +1320,9 @@ class ChatService:
                         "this chat has no resumable CLI session",
                     )
                 else:
+                    external_run = self.connectors.prepare_chat_sync(
+                        database, self.identity
+                    )
                     user_message = ChatMessageRecord(
                         id=user_message_id,
                         session_id=session_id,
@@ -1300,6 +1356,9 @@ class ChatService:
                             else "discussion"
                         ),
                         "task_draft_id": draft_id,
+                        "external_connectors": list(
+                            external_run.snapshots
+                        ),
                     }
                     run = ChatRunRecord(
                         id=run_id,
@@ -1342,6 +1401,8 @@ class ChatService:
                         config_snapshot=run_snapshot,
                         mcp_draft_id=draft_id,
                         request_id=request_id,
+                        external_snapshots=external_run.snapshots,
+                        external_mcp_servers=external_run.servers,
                     )
                     prepared_grant = self.mcp_grants.prepare(
                         database,
@@ -1378,6 +1439,8 @@ class ChatService:
             mcp_token=prepared_grant.token,
             mcp_draft_id=result.mcp_draft_id,
             request_id=result.request_id,
+            external_snapshots=result.external_snapshots,
+            external_mcp_servers=result.external_mcp_servers,
         )
         self.mcp_grants.activate(prepared_grant)
         return result
