@@ -4,7 +4,7 @@
 
 第 05 节初始化、第 06 节 CLI Runtime、第 07 节 Chat、第 08 节任务调度与
 Watchdog、第 09 节 Automation、第 10 节 MCP/草案/Skill、第 11 节外部
-Connector，以及第 12 节 Agent/SuperAgent 已完成。Chat
+Connector、第 12 节 Agent/SuperAgent，以及第 13 节受控 Inbox 已完成。Chat
 已接入 MySQL 会话/消息/Run、有界 SSE、停止、Local
 续聊、保存失败和重启中断恢复。Task 已接入持久化队列、唯一 Task Run、
 Scheduler/Worker/Watchdog、受控模板、事件、用量、交付文件和独立审阅。
@@ -18,6 +18,8 @@ Task/Agent 草案确认/继续和幂等事务创建；Skill CRUD、绑定和运�
 Mock 只读工具调用和 React 管理页面。
 Agent 已迁入 MySQL，支持普通/超级类型、多平台 Session、角色/Skill/Connector
 快照、Agent 级 Chat 单轮锁、任务分派和 SuperAgent 成员草案。
+Inbox 已支持 Mock Event 去重/过滤/等待窗口、固定 Batch、独立分析 Run、
+六类建议、人工确认建 Task、真实状态跟踪和默认关闭的固定澄清推进。
 Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，并在显式
 加载受信任本机配置后完成真实 MCP 草案与确认后任务创建链路。
 生产工作区供给、后端容器的 Docker Engine 访问和真实 Codex 授权记录在
@@ -88,6 +90,16 @@ Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协�
 | 完成 | SuperAgent 成员草案 | `list_agents`/`prepare_agent`、人工确认、`create_agent` 和幂等事务 |
 | 完成 | Task Agent 分派 | 草案执行 Agent、版本/Skill/Connector 复核、Worker 运行快照 |
 | 完成 | Agent 页面与测试 | 列表/创建/编辑/软删除、打开当前聊天、成员草案卡片和前端测试 |
+| 完成 | Inbox 来源与 Event | 服务端 Mock fixture、可信属性、32 KiB 截断、业务唯一键和重复返回原记录 |
+| 完成 | 过滤、时间与固定 Batch | P0/P1/P2/IGNORE、等待小时窗口、可信线程分组、50 条/64 KiB、同 Batch 有限重试 |
+| 完成 | 独立 Inbox Runtime | 保存 Run 后启动、单一事件消费者、实际用量、清理确认、重启中断和不重跑 |
+| 完成 | 六分支 Schema | 严格白名单、来源校验、可见 Task 校验、Proposal/Action/草案/工作项同事务 |
+| 完成 | Inbox 确认建 Task | Proposal 行锁、人工确认、唯一来源、queued Task、Tracking 和重放 |
+| 完成 | 原 Task 澄清能力 | Task 版本、request 历史、原子答复、同一 Task Run 续跑和版本冲突 |
+| 完成 | Tracking | 10 秒补扫、真实状态工作项、等待原因、交付审阅和来源停用安全状态 |
+| 完成 | 受控推进 | 默认关闭、固定 C1 问题/答案/证据、持久化预算、人和后台同行锁竞争 |
+| 完成 | Inbox 页面 | Mock 注入、原文安全显示、固定批次、建议确认/取消、人待办和 Task 跳转 |
+| 完成 | 第 13 节测试 | 后端 121 passed（1 Docker 项跳过）、前端 20 passed、迁移 `0008` 升降级及前后端镜像构建 |
 
 ## 主要交付
 

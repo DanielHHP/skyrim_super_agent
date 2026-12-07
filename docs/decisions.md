@@ -290,3 +290,54 @@
   结束后只清理该次目录。
 - 影响：路径不拼接用户名称，拒绝符号链接和越界；Mock 可验证收到资料，
   但不证明真实模型遵循 Skill。
+
+## D-041：第 13 节只接服务端登记的 Mock 来源
+
+- 背景：真实飞书/钉钉长连接、Webhook、邮件游标和统一出站队列不在本课范围，
+  浏览器也不能自报员工、来源、定向或紧急属性。
+- 决策：只开放 `fixture_id`、稳定外部 ID 和受限文本；员工、会话、线程、
+  @/私聊和紧急信号由 fixture 产生。来源停用或 fixture 未知立即失败。
+- 影响：可在不伪造真实渠道接入的前提下验证去重、分级、批次和故障语义。
+  页面明确显示 Mock 教学来源；真实渠道仍为未实现。
+
+## D-042：Inbox 等待窗口从首条 pending 开始
+
+- 背景：固定日报时刻和“消息等待时长”不是同一种产品规则。
+- 决策：P0 立即到期，P1 从最早 pending 的 `received_at` 等待 1 小时，P2
+  等待 24 小时；新消息不重置窗口。P0、到期 P1、到期 P2 依次选择。
+- 影响：自动化测试可注入时钟验证边界；未领取事件保留原 received_at，
+  不会从上次分析结束重新计时。
+
+## D-043：Batch 成员一经提交不可更换
+
+- 背景：分析重试若重新聚合，同一输入可能出现不同 business result，难以恢复。
+- 决策：领取事务固定 Event、来源、优先级、线程、ordinal 和输入截止；
+  重试只增加同一 Batch 的 attempt。输入最多 50 条、64 KiB，超出留下轮。
+- 影响：Batch completed 后旧 attempt 迟到结果不能覆盖；事件在失败/中断时
+  保持 processing，不从普通扫描重新分组。
+
+## D-044：Inbox 建议不等于授权
+
+- 背景：AI 输出、`confirmed=true` 或模型自称高置信度都不能替代员工决定。
+- 决策：分析只能写 Proposal/Action/工作项/草案；`task_candidate` 必须由
+  Inbox HTTP 确认。确认、草案消费、唯一来源、queued Task 和 Tracking 同事务。
+- 影响：确认前 Task 为零；响应丢失重放返回原 Task；已消费草案不能通过取消
+  停止 Task，停止仍走原 Task 接口。
+
+## D-045：Task 澄清复用同一 Run，不复制执行循环
+
+- 背景：第 08 节原来没有带版本的等待请求，但第 13 节需要回答后继续原 Task。
+- 决策：Task 增加 `version`、当前 request 和 `task_human_requests`。Mock
+  Task 首次停在 `waiting_confirmation`；回答锁 Task/request 并检查版本，
+  成功后把 Task 放回 queued，Scheduler 重置同一 Task Run 并在原工作区继续。
+- 影响：每个 Task 仍只有一个 Run；相同答复重放幂等，不同答复或版本变化
+  返回 409。不支持终态 Task 原地重启。
+
+## D-046：受控代答只处理登记 Mock 澄清
+
+- 背景：一般业务问题的自由生成答案不能仅靠“有证据引用”证明正确。
+- 决策：`advance_mock_clarification` 默认关闭，只处理本节 Mock Task 的登记
+  问题，确定性比对固定答案和 `criteria_id=C1`。规格、验收、补偿、权限、
+  预算和审阅始终交人。
+- 影响：启动前持久化预留 owner 日/ Task /request 预算；CLI 失败也占一次。
+  人和策略竞争同一请求行锁；策略不得批准、改范围、加返工或重启终态 Task。

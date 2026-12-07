@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
 from app.db.session import get_session_factory
+from app.inbox.service import InboxService
 from app.mcp.grants import McpGrantService
 from app.mcp.server import (
     McpPlatform,
@@ -73,6 +74,13 @@ async def lifespan(app: FastAPI):
         session_factory=get_session_factory(),
         task_service=task_service,
     )
+    inbox_service = InboxService(
+        settings=settings,
+        runtime=runtime,
+        session_factory=get_session_factory(),
+        task_service=task_service,
+        agent_service=agent_service,
+    )
     app.state.runtime_manager = runtime
     app.state.chat_service = chat_service
     app.state.task_service = task_service
@@ -80,6 +88,7 @@ async def lifespan(app: FastAPI):
     app.state.skill_service = skill_service
     app.state.connector_service = connector_service
     app.state.agent_service = agent_service
+    app.state.inbox_service = inbox_service
     try:
         await agent_service.ensure_super_agent()
     except Exception as exc:
@@ -89,10 +98,12 @@ async def lifespan(app: FastAPI):
         )
     await task_service.start()
     await automation_service.start()
+    await inbox_service.start()
     async with app.state.mcp_session_manager.run():
         try:
             yield
         finally:
+            await inbox_service.shutdown()
             await automation_service.shutdown()
             await task_service.shutdown()
             await chat_service.shutdown()

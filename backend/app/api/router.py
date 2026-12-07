@@ -6,6 +6,7 @@ from app.api import (
     chat,
     connectors,
     health,
+    inbox,
     skills,
     tasks,
 )
@@ -18,3 +19,4 @@ api_router.include_router(tasks.router)
 api_router.include_router(automations.router)
 api_router.include_router(skills.router)
 api_router.include_router(connectors.router)
+api_router.include_router(inbox.router)

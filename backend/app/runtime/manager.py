@@ -152,6 +152,8 @@ class RuntimeManager:
         self._environments = environments or default_environments(config)
         self._records: dict[str, _RunControl] = {}
         self._closing = False
+        self._admission_lock = asyncio.Lock()
+        self._admission_reserved = 0
 
     @classmethod
     def from_settings(cls, settings: Settings) -> RuntimeManager:
@@ -184,6 +186,23 @@ class RuntimeManager:
             )
         return environment.capabilities
 
+    def admission_available(self) -> bool:
+        active = sum(
+            1
+            for control in self._records.values()
+            if control.status
+            in {
+                RunStatus.CREATED,
+                RunStatus.STARTING,
+                RunStatus.RUNNING,
+                RunStatus.STOPPING,
+            }
+        )
+        return (
+            active + self._admission_reserved
+            < self.config.max_concurrency
+        )
+
     async def self_check(self) -> list[SelfCheck]:
         adapter_checks = [
             adapter.self_check() for adapter in self._adapters.values()
@@ -197,6 +216,36 @@ class RuntimeManager:
         return [*adapter_checks, *environment_checks]
 
     async def submit(self, request: RunRequest) -> RunHandle:
+        async with self._admission_lock:
+            active = sum(
+                1
+                for control in self._records.values()
+                if control.status
+                in {
+                    RunStatus.CREATED,
+                    RunStatus.STARTING,
+                    RunStatus.RUNNING,
+                    RunStatus.STOPPING,
+                }
+            )
+            if (
+                active + self._admission_reserved
+                >= self.config.max_concurrency
+            ):
+                raise RuntimeSubmissionError(
+                    "RUNTIME_CAPACITY_EXCEEDED",
+                    "runtime concurrency capacity is exhausted",
+                )
+            self._admission_reserved += 1
+        try:
+            return await self._submit_reserved(request)
+        finally:
+            async with self._admission_lock:
+                self._admission_reserved -= 1
+
+    async def _submit_reserved(
+        self, request: RunRequest
+    ) -> RunHandle:
         if self._closing:
             raise RuntimeSubmissionError(
                 "RUNTIME_CLOSING", "runtime manager is shutting down"

@@ -62,6 +62,22 @@ SuperAgent 讨论 -> prepare_agent -> pending Draft -> 员工确认
 Task 草案 -> 可选 assignee_agent_id -> 员工确认 -> Task 快照 -> 原 Task Worker
 ```
 
+第 13 节增加受控 Inbox：
+
+```text
+Mock fixture -> Event 去重/过滤/P0/P1/P2 -> 固定 Batch 成员
+            -> 独立 Mock Runtime(inbox_analysis) -> 六类 Proposal
+            -> 员工确认 -> 同事务创建 queued Task + Tracking
+            -> 原 Task Scheduler/Worker/Watchdog/Harness
+Task 版本变化 -> Inbox Tracking 补扫 -> 工作项
+登记澄清 + 默认关闭策略 -> 独立 Mock Runtime(inbox_advancement)
+                        -> 原 Task Human Request 版本/幂等答复 -> 同一 Task Run 续跑
+```
+
+分析、推进与 Task 各自有独立数据库 Session；分析与推进不接收前台 MCP、
+Connector、任意 Skill 或成员管理工具。当前只开放登记 Mock fixture，不能
+由浏览器指定 owner、来源、定向、紧急属性、程序、路径或环境变量。
+
 同一 Agent 的 Chat Session 共享单轮锁；Task 不占前台锁但使用独立工作区。
 角色和 Skill 只进入该次运行，Task 已创建后的编辑不改变快照。Connector/Skill
 当前权限在执行前重新校验，撤权优先于旧快照。
@@ -112,6 +128,11 @@ Task 草案 -> 可选 assignee_agent_id -> 员工确认 -> Task 快照 -> 原 Ta
   Skill/Connector 绑定、执行配置解析和运行快照。
 - `backend/app/agents/drafts.py`：成员草案、确认、过期、幂等消费和首个 Session。
 - `backend/app/agents/materials.py`：角色/Skill 文件、索引、路径校验和清理。
+- `backend/app/inbox/fixtures.py`：服务端登记 Mock 来源、可信会话和简单过滤。
+- `backend/app/inbox/schema.py`：六分支分析和受限推进结果白名单校验。
+- `backend/app/inbox/service.py`：接收、时间窗口、固定批次、Runtime 分析、
+  建议/工作项、确认、Tracking、有限重试和受控代答。
+- `backend/app/api/inbox.py`：Inbox 业务 API。
 - `backend/app/skills/service.py`：Skill CRUD、字符/字节限制和软删除。
 - `backend/app/api/skills.py`：Skill 普通业务 API。
 - `backend/templates/`：研发和内容两套无敏感数据输入样例。
@@ -124,6 +145,8 @@ SQLAlchemy 引擎惰性创建，应用启动不连接数据库。`/health/ready`
   工作成果、管理页面及壳层导航。
 - `frontend/src/AgentsPage.tsx`：真实 Agent 列表、创建、编辑、软删除和打开聊天。
 - `frontend/src/TasksPage.tsx`：真实任务列表、创建、详情、轮询、文件与审阅。
+- `frontend/src/InboxPage.tsx`：Mock 注入、原始消息、固定批次、建议确认、
+  工作项、Task 跳转和推进原因。
 - `frontend/src/AutomationsPage.tsx`：计划列表、创建/编辑、服务端预览、启停、
   触发历史和中断核查。
 - `frontend/src/SkillsPage.tsx`：Skill 列表、新建、查看、编辑和删除确认。
@@ -409,3 +432,39 @@ Mock CLI 通过 SDK 客户端读取环境中的受控外部 MCP 配置，按真�
 页面提供列表、创建/编辑、启停、授权/替换/撤销、测试、工具摘要、调用事件和
 软删除。第三方 OAuth、stdio、飞书/Figma 专用适配器、Git 凭据和多实例凭据
 分发继续显示为未实现。
+
+## Inbox 与事件队列（第 13 节）
+
+`app.inbox` 只接入本地教学模式登记来源。请求只能选择 fixture 和受限文本；
+员工、来源实例、会话、发送人、私聊/@、紧急信号都由服务端 fixture 决定。
+Event 的业务唯一键为 `(owner, source_instance_id, external_event_id)`，
+重复投递返回原记录，不覆盖正文。正文按 UTF-8 截断到 32 KiB，截断状态和
+原始长度保存在 MySQL，且截断文本不进入自动建 Task 规则。
+
+接收规则先检查来源启用和身份，再处理简单应答/登记噪声，最后分级：
+
+```text
+定向 + 登记紧急信号 -> P0
+私聊或明确 @ 当前员工 -> P1（等待 1 小时）
+其他可见普通消息 -> P2（等待 24 小时）
+登记简单应答/噪声 -> IGNORE，不启动 Runtime
+```
+
+非定向紧急词仍是 P2。Batch 从同 owner、来源、优先级和可信线程的 pending
+事件固定成员；最多 50 条，完整分析输入最多 64 KiB。新消息不加入运行中
+Batch。重试沿用原成员与新 attempt，不重新分组。
+
+分析与推进只允许当前受控 Mock 适配器，作为独立后台 Run 保存 CLI、模型、
+环境、attempt、Runtime 引用、实际用量、结束和清理确认。分析结果必须匹配
+固定 JSON Schema，未知字段、跨 Batch 来源、不可见 Task 或任意工具/路径
+全部拒绝，不产生工作对象。六类建议和对应 Action 在同一事务落库。
+
+`task_candidate` 保存 30 分钟草案、服务端执行 Agent 快照和输入模板。确认接口
+不经过 Chat 继续轮，而是锁 Proposal 并在同一事务创建唯一 queued Task、
+`source_proposal_id` 关联和 Tracking；确认响应丢失后重放返回原 Task。
+
+Tracking 每 10 秒按真实 Task 版本补扫。`waiting_confirmation` 生成可跳回原
+Task 的等待项；`succeeded` 只表示已交付待审阅，只有原审阅接口 `accepted`
+才显示已接受。受控代答默认关闭，只接受登记 Mock 问题、`criteria:C1` 证据和
+固定答案；答复使用 Task/request/内容版本/策略版本条件消费，人与后台竞争时
+最多一方成功。重启留下未知推进时阻止自动重跑。

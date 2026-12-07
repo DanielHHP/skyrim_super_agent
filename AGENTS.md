@@ -6,8 +6,8 @@ SuperAgent 是面向企业员工的 AI 协作工作系统，不是个人聊天�
 
 当前仓库完成课程第 05 节“控制面初始化”、第 06 节“插件化运行时”、第
 07 节“Chat”、第 08 节“任务调度与 Watchdog”、第 09 节
-“Automation”、第 10 节“MCP 与 Skill”、第 11 节“外部 Connector”和
-第 12 节“超级分身”，落地以下链路：
+“Automation”、第 10 节“MCP 与 Skill”、第 11 节“外部 Connector”、
+第 12 节“超级分身”和第 13 节“事件队列与任务 AI 执行”，落地以下链路：
 
 ```text
 浏览器 -> React/Vite 或 Nginx -> FastAPI -> MySQL
@@ -17,6 +17,10 @@ Automation 控制面 -> Scheduler -> 同事务创建 queued Task -> Task Schedul
 Chat 讨论/继续轮 -> 短期 MCP 授权 -> Streamable HTTP MCP -> 草案/任务事务
 Agent 控制面 -> Agent 行锁/快照 -> Chat/Task -> Runtime 角色与 Skill 资料
 SuperAgent 讨论 -> 成员草案确认 -> create_agent -> Agent + 首个 Session 事务
+Inbox Mock 来源 -> 去重/过滤/等待窗口 -> 固定 Batch -> 独立 Runtime
+              -> 六类 Proposal -> 员工确认 -> 原 Task 调度与 Harness
+Task 版本变化 -> Inbox Tracking -> 工作项
+登记澄清 + 默认关闭策略 -> inbox_advancement -> 原 Task Run 原子答复续跑
 ```
 
 已完成 FastAPI 应用入口、统一配置、结构化日志、请求标识、统一响应与错误结构、MySQL 连接、Alembic 首条迁移、存活/就绪检查，以及可切换的页面外壳和真实服务状态展示。
@@ -36,11 +40,16 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 第 12 节把固定教学 Agent 迁移为 MySQL 实体，实现普通/超级 Agent CRUD、
 Skill 绑定、多平台 Session、运行角色与 Skill 快照、SuperAgent 成员草案和
 任务执行 Agent 分派。Skill 只作为不可信工作资料提供给 CLI 读取，不自动执行。
+第 13 节实现受控 Mock Inbox、Event 业务唯一键、P0/P1/P2/IGNORE 规则、
+固定 Batch、独立分析与推进 Run、六类 Proposal、人工确认建 Task、真实状态
+Tracking、Task 版本化澄清答复，以及默认关闭的固定 Mock 代答。当前仍只支持
+本地 Mock 来源，不连接真实渠道。
 
 当前明确不包含：账号与企业授权、跨任务工作成果目录、模型 API 适配器、持久
 任务队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、企业 OAuth/长期
 MCP 客户端、自动长期记忆、复杂多 Agent 编排、智能模型路由和模型切换后的
-上下文迁移。
+上下文迁移；第 13 节也不包含真实渠道网关、统一出站队列、长期语义 EventCluster
+和分布式 Inbox 推进。
 相关入口必须保持禁用或标注“后续实现”，不得伪造成功结果。Chat 和 Task 的
 “后台”都是单进程内监管任务，不承诺多实例、任务式持久恢复或跨机器接管。
 真实 Agent CLI 当前只支持 Codex；Mock 是离线协议测试替身，不连接真实模型。
@@ -68,6 +77,7 @@ backend/
   app/agents/       Agent CRUD、Skill/Connector 绑定、成员草案和运行资料
   app/chat/         Chat 事务、后台监管、展示队列与 SSE 契约
   app/mcp/          MCP Server、短期授权、任务草案和幂等创建
+  app/inbox/        受控消息、固定批次、分析建议、Tracking 与推进
   app/skills/       Skill CRUD 与软删除
   app/automation/   Automation 时间规则、扫描、事务入队、历史与重叠核查
   app/core/         配置、日志、请求上下文
@@ -121,6 +131,19 @@ materials/          用户提供的外部只读输入
 - Skill 内容是不可信文本；CRUD 不执行也不安装。第 12 节只把显式绑定 Skill
   作为受控工作资料提供给该次运行，页面必须区分“已绑定”“本次已准备”和真实
   模型行为未验证，不得把保存成功描述为 Agent 已遵循。
+- Inbox 只接收入口登记的本地 Mock fixture。浏览器不能指定 owner、来源、
+  会话、定向、紧急属性或执行程序；Event 重复必须返回原记录，不覆盖正文。
+- Inbox 分析、推进与 Task 必须复用 Runtime/Task 领域服务。分析和推进使用
+  独立后台 Session、工作区、用途与最小工具集；无法限制真实 CLI 时必须失败，
+  不能只用提示词冒充只读。
+- Inbox 批次成员固定，结果严格校验六类 Schema。Proposal 不是授权；
+  `task_candidate` 只在员工确认后创建唯一 queued Task，并与草案消费、来源和
+  Tracking 同事务提交。旧 Chat MCP 两轮确认链路保持不变。
+- Task 澄清答复必须检查 request、Task 版本和内容版本；同一 Session/Task
+  不新建第二个执行循环。终态 Task 不原地重启，交付接受仍只走原审阅接口。
+- 两类自动规则独立且默认关闭。`advance_mock_clarification` 只处理登记的
+  Mock 问题和确定答案/证据，不得自动确认规格、验收、范围、预算、权限、
+  补偿、额外返工或最终审阅。
 - Agent 配置、Skill 绑定和 Connector 范围必须由服务端校验；浏览器不能指定
   owner、kind、任意 CLI/程序路径或环境变量。同一 Agent 的 Chat 运行在
   所有平台 Session 间共用单轮锁，Task 使用独立工作区。

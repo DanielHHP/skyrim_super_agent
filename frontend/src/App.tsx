@@ -4,11 +4,13 @@ import AutomationsPage from "./AutomationsPage";
 import AgentsPage from "./AgentsPage";
 import ChatWorkbench from "./ChatWorkbench";
 import ConnectorsPage from "./ConnectorsPage";
+import InboxPage from "./InboxPage";
 import SkillsPage from "./SkillsPage";
 import TasksPage from "./TasksPage";
 
 type View =
   | "workbench"
+  | "inbox"
   | "agents"
   | "tasks"
   | "automations"
@@ -19,6 +21,7 @@ type View =
 
 const NAVIGATION: Array<{ id: View; label: string }> = [
   { id: "workbench", label: "工作台" },
+  { id: "inbox", label: "收件箱" },
   { id: "agents", label: "Agent" },
   { id: "tasks", label: "任务" },
   { id: "automations", label: "Automation" },
@@ -223,6 +226,7 @@ export default function App() {
 
       <div className="app-body">
         {view === "workbench" && <Workbench agentId={activeAgentId} />}
+        {view === "inbox" && <InboxPage />}
         {view === "agents" && (
           <AgentsPage
             onOpenAgent={(agentId) => {

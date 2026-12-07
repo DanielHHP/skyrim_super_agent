@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import re
 import uuid
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.agents.errors import AgentServiceError
 from app.agents.materials import (
@@ -25,6 +26,7 @@ from app.db.models import (
     ChatSessionRecord,
     TaskArtifactRecord,
     TaskEventRecord,
+    TaskHumanRequestRecord,
     TaskRecord,
     TaskRunRecord,
     TaskUsageRecord,
@@ -62,6 +64,8 @@ FINAL_EVENT_TYPES = {
     "started",
     "output",
     "tool",
+    "waiting",
+    "answer",
     "warning",
     "error",
     "finished",
@@ -220,6 +224,7 @@ class ClaimedTask:
     artifact_mode: str
     created_at: datetime
     config_snapshot: dict[str, Any]
+    resumed: bool = False
 
 
 @dataclass
@@ -373,6 +378,10 @@ class TaskService:
     @property
     def scheduler_blocked(self) -> bool:
         return bool(self._finalize_markers or self._resource_blockers)
+
+    @property
+    def active_count(self) -> int:
+        return len(self._active)
 
     async def start(self) -> None:
         self.workspace_root.mkdir(parents=True, exist_ok=True)
@@ -534,6 +543,38 @@ class TaskService:
                 await self._request_stop(tracker, "user")
         return result
 
+    async def answer_waiting(
+        self,
+        task_id: str,
+        *,
+        request_id: str,
+        answer: str,
+        expected_task_version: int,
+    ) -> dict[str, Any]:
+        await self.ensure_recovered()
+        normalized = answer.strip()
+        if not normalized:
+            raise TaskServiceError(
+                422, "ANSWER_REQUIRED", "answer must not be blank"
+            )
+        if len(normalized.encode("utf-8")) > (
+            self.settings.task_max_acceptance_bytes
+        ):
+            raise TaskServiceError(
+                422,
+                "ANSWER_TOO_LONG",
+                "answer exceeds the configured limit",
+            )
+        result = await asyncio.to_thread(
+            self._answer_waiting_sync,
+            task_id,
+            request_id,
+            normalized,
+            expected_task_version,
+        )
+        self.notify()
+        return result
+
     async def review(
         self,
         task_id: str,
@@ -659,6 +700,7 @@ class TaskService:
         assignee_snapshot: dict[str, Any] | None = None,
         source_session_id: str | None = None,
         source_draft_id: str | None = None,
+        source_proposal_id: str | None = None,
     ) -> str:
         """Validate and add a queued Task without owning the transaction."""
         prepared = self.prepare_task_creation(
@@ -676,6 +718,7 @@ class TaskService:
             assignee_snapshot=assignee_snapshot,
             source_session_id=source_session_id,
             source_draft_id=source_draft_id,
+            source_proposal_id=source_proposal_id,
         )
 
     def has_active_task(self, task_id: str) -> bool:
@@ -780,6 +823,7 @@ class TaskService:
         assignee_snapshot: dict[str, Any] | None = None,
         source_session_id: str | None = None,
         source_draft_id: str | None = None,
+        source_proposal_id: str | None = None,
         parent_task_id: str | None = None,
     ) -> str:
         task_id = str(uuid.uuid4())
@@ -849,12 +893,15 @@ class TaskService:
                 acceptance_criteria=prepared.acceptance_criteria,
                 source_session_id=source_session_id,
                 source_draft_id=source_draft_id,
+                source_proposal_id=source_proposal_id,
                 assignee_agent_id=assignee_agent_id,
                 input_template_id=(
                     prepared.template.id if prepared.template else None
                 ),
                 parent_task_id=parent_task_id,
                 status="queued",
+                version=1,
+                current_request_id=None,
                 stop_requested=False,
                 review_status="pending",
                 reviewer=None,
@@ -954,6 +1001,21 @@ class TaskService:
                     TaskRunRecord.task_id == task_id
                 )
             )
+            human_request = (
+                database.scalar(
+                    select(TaskHumanRequestRecord)
+                    .where(
+                        TaskHumanRequestRecord.task_id == task_id,
+                        TaskHumanRequestRecord.request_id
+                        == task.current_request_id,
+                    )
+                    .order_by(
+                        TaskHumanRequestRecord.created_at.desc()
+                    )
+                )
+                if task.current_request_id
+                else None
+            )
             usage = (
                 database.scalar(
                     select(TaskUsageRecord).where(
@@ -984,6 +1046,7 @@ class TaskService:
             "acceptance_criteria": task.acceptance_criteria,
             "source_session_id": task.source_session_id,
             "source_draft_id": task.source_draft_id,
+            "source_proposal_id": task.source_proposal_id,
             "assignee_agent_id": task.assignee_agent_id,
             "assignee_name": (
                 (task.config_snapshot.get("agent") or {}).get("name")
@@ -994,6 +1057,26 @@ class TaskService:
                 else None
             ),
             "status": task.status,
+            "version": task.version,
+            "current_request_id": task.current_request_id,
+            "pending_confirmation": (
+                {
+                    "request_id": human_request.request_id,
+                    "type": human_request.request_type,
+                    "question": human_request.question,
+                    "content_version": human_request.content_version,
+                    "expected_task_version": (
+                        human_request.expected_task_version
+                    ),
+                    "allowed_actions": list(
+                        human_request.allowed_actions or []
+                    ),
+                    "created_at": _iso_utc(human_request.created_at),
+                }
+                if human_request is not None
+                and human_request.status == "pending"
+                else None
+            ),
             "stop_requested": task.stop_requested,
             "created_at": _iso_utc(task.created_at),
             "updated_at": _iso_utc(task.updated_at),
@@ -1171,6 +1254,7 @@ class TaskService:
                     )
                     .values(
                         status="cancelled",
+                        version=TaskRecord.version + 1,
                         resource_cleanup_confirmed=True,
                         stop_requested=False,
                         updated_at=now,
@@ -1179,8 +1263,39 @@ class TaskService:
                 accepted = changed == 1
                 if accepted:
                     task.status = "cancelled"
+                    task.version += 1
                     task.resource_cleanup_confirmed = True
                     task.updated_at = now
+            elif task.status == "waiting_confirmation":
+                request = database.scalar(
+                    select(TaskHumanRequestRecord)
+                    .where(
+                        TaskHumanRequestRecord.task_id == task.id,
+                        TaskHumanRequestRecord.request_id
+                        == task.current_request_id,
+                    )
+                    .with_for_update()
+                )
+                task.status = "cancelled"
+                task.version += 1
+                task.current_request_id = None
+                task.resource_cleanup_confirmed = True
+                task.stop_requested = False
+                task.updated_at = now
+                if request is not None and request.status == "pending":
+                    request.status = "cancelled"
+                    request.updated_at = now
+                active_run = database.scalar(
+                    select(TaskRunRecord).where(
+                        TaskRunRecord.task_id == task.id
+                    )
+                )
+                if active_run is not None:
+                    active_run.status = "cancelled"
+                    active_run.finished_at = now
+                    active_run.cleanup_confirmed = True
+                    active_run.updated_at = now
+                accepted = True
             elif task.status == "running":
                 if run is None or run.status not in ACTIVE_RUN_STATUSES:
                     accepted = False
@@ -1200,6 +1315,148 @@ class TaskService:
             "accepted": accepted,
             "status": status,
             "stop_requested": stop_requested,
+        }
+
+    def _answer_waiting_sync(
+        self,
+        task_id: str,
+        request_id: str,
+        answer: str,
+        expected_task_version: int,
+    ) -> dict[str, Any]:
+        now = _utc_naive()
+        with self.session_factory.begin() as database:
+            return self.answer_human_request_in_session(
+                database,
+                task_id=task_id,
+                request_id=request_id,
+                answer=answer,
+                expected_task_version=expected_task_version,
+                actor=self.identity,
+                owner_identity=self.identity,
+                now=now,
+            )
+
+    def answer_human_request_in_session(
+        self,
+        database: Any,
+        *,
+        task_id: str,
+        request_id: str,
+        answer: str,
+        expected_task_version: int,
+        actor: str,
+        owner_identity: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Consume one pending Task question inside the caller transaction."""
+        timestamp = now or _utc_naive()
+        owner = owner_identity or self.identity
+        task = database.scalar(
+            select(TaskRecord)
+            .where(
+                TaskRecord.id == task_id,
+                TaskRecord.owner_identity == owner,
+            )
+            .with_for_update()
+        )
+        if task is None:
+            raise TaskServiceError(
+                404, "TASK_NOT_FOUND", "task not found"
+            )
+        request = database.scalar(
+            select(TaskHumanRequestRecord)
+            .where(
+                TaskHumanRequestRecord.task_id == task_id,
+                TaskHumanRequestRecord.request_id == request_id,
+            )
+            .with_for_update()
+        )
+        if request is None:
+            raise TaskServiceError(
+                404,
+                "TASK_REQUEST_NOT_FOUND",
+                "task request not found",
+            )
+        if request.status == "answered":
+            if request.answer_content == answer:
+                return {
+                    "task_id": task.id,
+                    "request_id": request.request_id,
+                    "status": task.status,
+                    "task_version": task.version,
+                    "reused": True,
+                    "answered_at": _iso_utc(request.answered_at),
+                }
+            raise TaskServiceError(
+                409,
+                "ANSWER_ALREADY_SUBMITTED",
+                "this task request already has a different answer",
+            )
+        if request.status != "pending":
+            raise TaskServiceError(
+                409,
+                "TASK_REQUEST_CLOSED",
+                "this task request is no longer open",
+            )
+        if (
+            task.status != "waiting_confirmation"
+            or task.current_request_id != request_id
+        ):
+            raise TaskServiceError(
+                409,
+                "TASK_QUESTION_CHANGED",
+                "the task is no longer waiting on this request",
+            )
+        if expected_task_version != task.version:
+            raise TaskServiceError(
+                409,
+                "TASK_VERSION_CONFLICT",
+                "the task changed after this question was shown",
+            )
+        request.status = "answered"
+        request.answer_content = answer
+        request.answered_by = actor[:128]
+        request.answered_at = timestamp
+        request.updated_at = timestamp
+        task.status = "queued"
+        task.version += 1
+        task.current_request_id = None
+        task.stop_requested = False
+        task.updated_at = timestamp
+        config = dict(task.config_snapshot or {})
+        config["inbox_answer"] = answer
+        config["clarification_answered"] = True
+        task.config_snapshot = config
+        run = database.scalar(
+            select(TaskRunRecord)
+            .where(TaskRunRecord.task_id == task.id)
+            .with_for_update()
+        )
+        if run is not None:
+            run.status = "queued"
+            run.result = None
+            run.error_category = None
+            run.error_code = None
+            run.error_message = None
+            run.finished_at = None
+            run.cleanup_confirmed = True
+            run.updated_at = timestamp
+            self._add_event(
+                database,
+                run,
+                "answer",
+                "员工或受控策略已提交对本轮澄清的答复。",
+                truncated=False,
+                created_at=timestamp,
+            )
+        return {
+            "task_id": task.id,
+            "request_id": request.request_id,
+            "status": task.status,
+            "task_version": task.version,
+            "reused": False,
+            "answered_at": _iso_utc(request.answered_at),
         }
 
     def _review_sync(
@@ -1233,6 +1490,7 @@ class TaskService:
                 )
             if task.review_status != review_status:
                 task.review_status = review_status
+                task.version += 1
                 task.reviewer = self.identity
                 task.reviewed_at = now
                 task.review_comment = comment
@@ -1333,6 +1591,7 @@ class TaskService:
                     .with_for_update()
                 )
                 task.status = "interrupted"
+                task.version += 1
                 task.stop_requested = False
                 task.resource_cleanup_confirmed = False
                 task.block_reason = "service_interrupted"
@@ -1396,7 +1655,10 @@ class TaskService:
             await self._retry_finalize_markers()
         if self.scheduler_blocked:
             return
-        while len(self._active) < self.settings.task_max_concurrency:
+        while (
+            len(self._active) < self.settings.task_max_concurrency
+            and self.runtime.admission_available()
+        ):
             claimed = await asyncio.to_thread(self._claim_next_sync)
             if claimed is None:
                 return
@@ -1433,40 +1695,71 @@ class TaskService:
             ).rowcount
             if changed != 1:
                 return None
-            run_id = str(uuid.uuid4())
             config = dict(task.config_snapshot or {})
-            workspace_ref = f"tasks/{task.id}/{run_id}"
-            run = TaskRunRecord(
-                id=run_id,
-                task_id=task.id,
-                runtime_run_id=None,
-                cli_session_id=None,
-                cli=str(config.get("adapter") or "mock"),
-                model=config.get("model_id"),
-                environment=str(config.get("environment") or "local"),
-                workspace_ref=workspace_ref,
-                status="starting",
-                config_snapshot=config,
-                result=None,
-                result_truncated=False,
-                events_truncated=False,
-                event_bytes=0,
-                next_event_sequence=1,
-                error_category=None,
-                error_code=None,
-                error_message=None,
-                stop_reason=None,
-                no_output_warned=False,
-                timeout_requested=False,
-                last_event_at=None,
-                started_at=None,
-                finished_at=None,
-                cleanup_confirmed=None,
-                resource_id=None,
-                created_at=now,
-                updated_at=now,
+            run = database.scalar(
+                select(TaskRunRecord)
+                .where(TaskRunRecord.task_id == task.id)
+                .with_for_update()
             )
-            database.add(run)
+            resumed = run is not None
+            if run is None:
+                run_id = str(uuid.uuid4())
+                workspace_ref = f"tasks/{task.id}/{run_id}"
+                run = TaskRunRecord(
+                    id=run_id,
+                    task_id=task.id,
+                    runtime_run_id=None,
+                    cli_session_id=None,
+                    cli=str(config.get("adapter") or "mock"),
+                    model=config.get("model_id"),
+                    environment=str(
+                        config.get("environment") or "local"
+                    ),
+                    workspace_ref=workspace_ref,
+                    status="starting",
+                    config_snapshot=config,
+                    result=None,
+                    result_truncated=False,
+                    events_truncated=False,
+                    event_bytes=0,
+                    next_event_sequence=1,
+                    error_category=None,
+                    error_code=None,
+                    error_message=None,
+                    stop_reason=None,
+                    no_output_warned=False,
+                    timeout_requested=False,
+                    last_event_at=None,
+                    started_at=None,
+                    finished_at=None,
+                    cleanup_confirmed=None,
+                    resource_id=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+                database.add(run)
+            else:
+                if run.status not in {
+                    "waiting_confirmation",
+                    "queued",
+                }:
+                    return None
+                run_id = run.id
+                workspace_ref = run.workspace_ref
+                run.status = "starting"
+                run.config_snapshot = config
+                run.result = None
+                run.result_truncated = False
+                run.error_category = None
+                run.error_code = None
+                run.error_message = None
+                run.stop_reason = None
+                run.no_output_warned = False
+                run.timeout_requested = False
+                run.finished_at = None
+                run.cleanup_confirmed = None
+                run.resource_id = None
+                run.updated_at = now
             return ClaimedTask(
                 task_id=task.id,
                 run_id=run_id,
@@ -1483,6 +1776,7 @@ class TaskService:
                 ),
                 created_at=now,
                 config_snapshot=config,
+                resumed=resumed,
             )
 
     async def _run_claimed(self, tracked: TrackedRun) -> None:
@@ -1502,24 +1796,25 @@ class TaskService:
                         "TEMPLATE_UNAVAILABLE",
                         "The selected input template is unavailable.",
                     ) from exc
-            try:
-                template_warnings = await asyncio.to_thread(
-                    prepare_workspace,
-                    workspace=tracked.workspace,
-                    template=template,
-                    catalog=self.templates,
-                    max_total_bytes=(
-                        self.settings.task_template_max_total_bytes
-                    ),
-                    artifact_subdir=self.artifact_subdir,
-                )
-            except FileExistsError as exc:
-                raise TaskExecutionError(
-                    "WORKSPACE_UNAVAILABLE",
-                    "The task workspace already exists.",
-                ) from exc
-            for warning in template_warnings:
-                await self._append_warning(tracked, warning)
+            if not tracked.claimed.resumed:
+                try:
+                    template_warnings = await asyncio.to_thread(
+                        prepare_workspace,
+                        workspace=tracked.workspace,
+                        template=template,
+                        catalog=self.templates,
+                        max_total_bytes=(
+                            self.settings.task_template_max_total_bytes
+                        ),
+                        artifact_subdir=self.artifact_subdir,
+                    )
+                except FileExistsError as exc:
+                    raise TaskExecutionError(
+                        "WORKSPACE_UNAVAILABLE",
+                        "The task workspace already exists.",
+                    ) from exc
+                for warning in template_warnings:
+                    await self._append_warning(tracked, warning)
 
             stop_requested = await asyncio.to_thread(
                 self._read_stop_requested_sync, tracked.claimed.task_id
@@ -1857,11 +2152,18 @@ class TaskService:
 
     def _execution_goal(self, claimed: ClaimedTask) -> str:
         acceptance = claimed.acceptance_criteria or "未单独填写，按目标核对。"
+        answer = claimed.config_snapshot.get("inbox_answer")
+        answer_block = (
+            f"\n员工对上一轮澄清的答复：\n{answer}\n"
+            if isinstance(answer, str) and answer.strip()
+            else ""
+        )
         return (
             "你是 SuperAgent 任务 Worker。请在当前独立工作区完成以下工作。\n\n"
             f"任务标题：{claimed.title}\n"
             f"目标：\n{claimed.goal}\n\n"
-            f"验收要求：\n{acceptance}\n\n"
+            f"验收要求：\n{acceptance}\n"
+            f"{answer_block}\n"
             "交付要求：\n"
             f"- 将供人工审阅的文件写入 ./{self.artifact_subdir}/。\n"
             "- 使用工作区中的受控资料，不读取或写入工作区之外的路径。\n"
@@ -1891,9 +2193,20 @@ class TaskService:
     ) -> dict[str, str]:
         if claimed.cli != "mock":
             return {}
-        return {
+        options = {
             "task_mode": claimed.artifact_mode,
         }
+        clarification = claimed.config_snapshot.get(
+            "mock_clarification"
+        )
+        if (
+            clarification is True
+            and not claimed.config_snapshot.get(
+                "clarification_answered"
+            )
+        ):
+            options["clarification"] = "true"
+        return options
 
     def _start_handle_cancel(self, tracked: TrackedRun) -> None:
         if tracked.handle is None or tracked.cancel_task is not None:
@@ -2262,6 +2575,38 @@ class TaskService:
         cli_session_id: str | None,
     ) -> None:
         tracked.finalizing = True
+        clarification = self._clarification_request(tracked, result)
+        if clarification is not None and cleanup_confirmed:
+            try:
+                await asyncio.to_thread(
+                    self._persist_waiting_sync,
+                    tracked,
+                    result,
+                    clarification,
+                    resource_id,
+                    cli_session_id,
+                )
+            except Exception as exc:
+                task_log.warning(
+                    "task waiting state save failed",
+                    extra={
+                        "task_id": tracked.claimed.task_id,
+                        "task_run_id": tracked.claimed.run_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                self._finalize_markers[tracked.claimed.task_id] = (
+                    FinalSaveMarker(
+                        snapshot=self._interrupted_snapshot(
+                            tracked, result, cleanup_confirmed, resource_id,
+                            cli_session_id,
+                        )
+                    )
+                )
+                return
+            self._active.pop(tracked.claimed.task_id, None)
+            self.notify()
+            return
         (
             status,
             category,
@@ -2362,6 +2707,164 @@ class TaskService:
         )
         self._finalize_markers[tracked.claimed.task_id] = FinalSaveMarker(
             snapshot=interrupted
+        )
+
+    def _clarification_request(
+        self, tracked: TrackedRun, result: RunResult | None
+    ) -> dict[str, Any] | None:
+        if (
+            result is None
+            or result.status != RunStatus.SUCCEEDED
+            or not tracked.claimed.config_snapshot.get(
+                "mock_clarification"
+            )
+            or tracked.claimed.config_snapshot.get(
+                "clarification_answered"
+            )
+        ):
+            return None
+        content = tracked.final_content
+        if not content:
+            return None
+        try:
+            parsed = json.loads(content)
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if (
+            not isinstance(parsed, dict)
+            or parsed.get("type") != "clarification"
+        ):
+            return None
+        question = parsed.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return None
+        return {
+            "question": question.strip()[:8192],
+            "allowed_actions": ["answer"],
+        }
+
+    def _persist_waiting_sync(
+        self,
+        tracked: TrackedRun,
+        result: RunResult | None,
+        clarification: dict[str, Any],
+        resource_id: str | None,
+        cli_session_id: str | None,
+    ) -> None:
+        now = _utc_naive()
+        with self.session_factory.begin() as database:
+            task = database.scalar(
+                select(TaskRecord)
+                .where(
+                    TaskRecord.id == tracked.claimed.task_id,
+                    TaskRecord.owner_identity == self.identity,
+                )
+                .with_for_update()
+            )
+            run = database.scalar(
+                select(TaskRunRecord)
+                .where(TaskRunRecord.id == tracked.claimed.run_id)
+                .with_for_update()
+            )
+            if task is None or run is None:
+                raise RuntimeError("task or run disappeared")
+            if task.status in TERMINAL_TASK_STATUSES:
+                return
+            request_id = str(uuid.uuid4())
+            task.version += 1
+            task.status = "waiting_confirmation"
+            task.current_request_id = request_id
+            task.stop_requested = False
+            task.resource_cleanup_confirmed = True
+            task.updated_at = now
+            database.add(
+                TaskHumanRequestRecord(
+                    id=str(uuid.uuid4()),
+                    task_id=task.id,
+                    request_id=request_id,
+                    request_type="clarification",
+                    question=str(clarification["question"]),
+                    content_version=1,
+                    expected_task_version=task.version,
+                    allowed_actions=list(
+                        clarification.get("allowed_actions")
+                        or ["answer"]
+                    ),
+                    status="pending",
+                    answer_content=None,
+                    answered_by=None,
+                    answered_at=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            run.status = "waiting_confirmation"
+            run.started_at = run.started_at or (
+                result.started_at if result is not None else now
+            )
+            run.finished_at = (
+                result.ended_at if result is not None else now
+            )
+            run.cleanup_confirmed = True
+            run.resource_id = resource_id or (
+                result.resource_id if result is not None else None
+            )
+            run.cli_session_id = cli_session_id or (
+                result.session_id if result is not None else None
+            )
+            run.updated_at = now
+            usage = tracked.usage.to_dict(
+                tracked.claimed.cli, tracked.claimed.model
+            )
+            self._upsert_usage(database, run, usage)
+            self._add_event(
+                database,
+                run,
+                "waiting",
+                "任务等待员工确认检查清单。",
+                truncated=False,
+                created_at=now,
+            )
+
+    def _interrupted_snapshot(
+        self,
+        tracked: TrackedRun,
+        result: RunResult | None,
+        cleanup_confirmed: bool,
+        resource_id: str | None,
+        cli_session_id: str | None,
+    ) -> FinalSnapshot:
+        return FinalSnapshot(
+            tracked=tracked,
+            status="interrupted",
+            result="",
+            result_truncated=False,
+            error_category="persistence",
+            error_code="waiting_state_save_failed",
+            error_message=(
+                "The task requested clarification but the waiting state "
+                "could not be saved."
+            ),
+            stop_reason=tracked.stop_reason,
+            started_at=(
+                result.started_at if result is not None else None
+            ),
+            finished_at=(
+                result.ended_at if result is not None else _utc_naive()
+            ),
+            cleanup_confirmed=cleanup_confirmed,
+            resource_id=(
+                resource_id
+                or (result.resource_id if result is not None else None)
+            ),
+            cli_session_id=(
+                cli_session_id
+                or (result.session_id if result is not None else None)
+            ),
+            usage=tracked.usage.to_dict(
+                tracked.claimed.cli, tracked.claimed.model
+            ),
+            artifacts=(),
         )
 
     def _final_outcome(
@@ -2491,6 +2994,8 @@ class TaskService:
                 # observed an error. A retry must not overwrite that outcome.
                 return
             task.status = snapshot.status
+            task.version += 1
+            task.current_request_id = None
             task.stop_requested = False
             task.resource_cleanup_confirmed = snapshot.cleanup_confirmed
             task.block_reason = (
@@ -2654,6 +3159,7 @@ class TaskService:
                 task = database.get(TaskRecord, run.task_id)
                 if task is not None:
                     task.status = "interrupted"
+                    task.version += 1
                     task.stop_requested = False
                     task.resource_cleanup_confirmed = False
                     task.block_reason = "service_interrupted"

@@ -609,6 +609,7 @@ export async function selectAgentSession(
 export type TaskStatus =
   | "queued"
   | "running"
+  | "waiting_confirmation"
   | "succeeded"
   | "failed"
   | "cancelled"
@@ -669,6 +670,18 @@ export type TaskRun = {
 };
 
 export type TaskDetail = TaskSummary & {
+  version: number;
+  current_request_id: string | null;
+  source_proposal_id: string | null;
+  pending_confirmation: {
+    request_id: string;
+    type: string;
+    question: string;
+    content_version: number;
+    expected_task_version: number;
+    allowed_actions: string[];
+    created_at: string;
+  } | null;
   goal: string;
   acceptance_criteria: string;
   source_session_id: string | null;
@@ -683,7 +696,15 @@ export type TaskDetail = TaskSummary & {
 
 export type TaskEvent = {
   sequence: number;
-  type: "started" | "output" | "warning" | "error" | "finished";
+  type:
+    | "started"
+    | "output"
+    | "tool"
+    | "waiting"
+    | "answer"
+    | "warning"
+    | "error"
+    | "finished";
   content: string;
   created_at: string;
   truncated: boolean;
@@ -760,6 +781,30 @@ export async function cancelTask(
   );
 }
 
+export async function answerTask(
+  taskId: string,
+  input: {
+    request_id: string;
+    content: string;
+    expected_task_version: number;
+  },
+): Promise<{
+  task_id: string;
+  request_id: string;
+  status: string;
+  task_version: number;
+  reused: boolean;
+  answered_at: string | null;
+}> {
+  return jsonRequest(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/answer`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export async function reviewTask(
   taskId: string,
   input: {
@@ -787,6 +832,237 @@ export async function listInputTemplates(): Promise<InputTemplate[]> {
     "/api/v1/input-templates",
   );
   return data.templates;
+}
+
+export type InboxEvent = {
+  event_id: string;
+  duplicate: boolean;
+  priority: "P0" | "P1" | "P2" | "IGNORE";
+  triage_reason: string;
+  status: "pending" | "processing" | "processed" | "ignored" | "failed";
+  received_at: string;
+  occurred_at?: string;
+  chat_id?: string;
+  thread_id?: string | null;
+  sender_id?: string;
+  text?: string;
+  mentioned?: boolean;
+  direct_message?: boolean;
+  urgent_signal?: boolean;
+  batch_id?: string | null;
+  truncated?: boolean;
+  source?: {
+    source_key: string;
+    source_type: string;
+    fixture_version: string;
+  } | null;
+};
+
+export type InboxProposal = {
+  proposal_id: string;
+  batch_id: string;
+  disposition:
+    | "ignore"
+    | "summary"
+    | "notify"
+    | "human_todo"
+    | "existing_task"
+    | "task_candidate";
+  proposal_key: string;
+  explanation: string;
+  payload: Record<string, unknown>;
+  draft_status:
+    | "none"
+    | "pending"
+    | "consumed"
+    | "cancelled"
+    | "expired";
+  expires_at: string | null;
+  task_id: string | null;
+  created_at: string;
+  source_events?: Array<{
+    event_id: string;
+    sender_id: string;
+    text: string;
+    priority: string;
+    received_at: string;
+  }>;
+  config_summary?: {
+    assignee_agent_id: string;
+    assignee_name: string;
+    input_template_id: string;
+    config_version: string;
+  } | null;
+  available_actions?: Array<"confirm" | "cancel">;
+  task_status?: string | null;
+};
+
+export type InboxWorkItem = {
+  work_item_id: string;
+  type:
+    | "batch_summary"
+    | "notification"
+    | "human_todo"
+    | "existing_task"
+    | "task_state"
+    | "task_waiting"
+    | "task_delivery";
+  title: string;
+  detail: string;
+  status: "open" | "done" | "dismissed";
+  version: number;
+  task_id: string | null;
+  human_request_id: string | null;
+  proposal: InboxProposal | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type InboxBatch = {
+  batch_id: string;
+  status: string;
+  active_attempt: number;
+  attempt_count: number;
+  priority: string;
+  thread_id: string | null;
+  summary: string | null;
+  event_ids: string[];
+  events: Array<{
+    event_id: string;
+    sender_id: string;
+    text: string;
+    priority: string;
+    status: string;
+    truncated: boolean;
+    received_at: string;
+  }>;
+  runs: Array<{
+    run_id: string;
+    purpose: string;
+    attempt_no: number;
+    status: string;
+    cli: string;
+    model: string | null;
+    environment: string;
+    started_at: string | null;
+    finished_at: string | null;
+    cleanup_confirmed: boolean | null;
+    usage: Record<string, unknown>;
+    error: { code: string | null; message: string | null } | null;
+  }>;
+  next_retry_at: string | null;
+  error: { code: string | null; message: string | null } | null;
+  proposals: InboxProposal[];
+};
+
+export async function listInboxEvents(): Promise<InboxEvent[]> {
+  const data = await jsonRequest<{ events: InboxEvent[] }>(
+    "/api/v1/inbox/events?limit=100",
+  );
+  return data.events;
+}
+
+export async function listInboxProposals(): Promise<InboxProposal[]> {
+  const data = await jsonRequest<{ proposals: InboxProposal[] }>(
+    "/api/v1/inbox/proposals?limit=100",
+  );
+  return data.proposals;
+}
+
+export async function getInboxProposal(
+  proposalId: string,
+): Promise<InboxProposal> {
+  return jsonRequest(
+    `/api/v1/inbox/proposals/${encodeURIComponent(proposalId)}`,
+  );
+}
+
+export async function listInboxWorkItems(
+  status: "open" | "done" | "dismissed" | "all" = "open",
+): Promise<InboxWorkItem[]> {
+  const data = await jsonRequest<{ work_items: InboxWorkItem[] }>(
+    `/api/v1/inbox/work-items?status=${encodeURIComponent(status)}&limit=100`,
+  );
+  return data.work_items;
+}
+
+export async function injectInboxMockEvent(input: {
+  fixture_id: string;
+  text?: string;
+  external_event_id: string;
+}): Promise<InboxEvent> {
+  return jsonRequest("/api/v1/inbox/mock-events", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getInboxBatch(batchId: string): Promise<InboxBatch> {
+  return jsonRequest(
+    `/api/v1/inbox/batches/${encodeURIComponent(batchId)}`,
+  );
+}
+
+export async function retryInboxBatch(
+  batchId: string,
+): Promise<InboxBatch> {
+  return jsonRequest(
+    `/api/v1/inbox/batches/${encodeURIComponent(batchId)}/retry`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function confirmInboxProposal(
+  proposalId: string,
+): Promise<{
+  proposal_id: string;
+  task_id: string;
+  task_status: string;
+  consumed_at: string;
+  reused: boolean;
+}> {
+  return jsonRequest(
+    `/api/v1/inbox/proposals/${encodeURIComponent(proposalId)}/confirm`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function cancelInboxProposal(
+  proposalId: string,
+): Promise<{
+  proposal_id: string;
+  draft_status: string;
+  cancelled_at: string;
+  reused: boolean;
+}> {
+  return jsonRequest(
+    `/api/v1/inbox/proposals/${encodeURIComponent(proposalId)}/cancel`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function resolveInboxTodo(
+  todoId: string,
+  input: {
+    status: "done" | "dismissed";
+    expected_version: number;
+    request_id: string;
+  },
+): Promise<{
+  todo_id: string;
+  status: string;
+  version: number;
+  resolved_at: string;
+  reused: boolean;
+}> {
+  return jsonRequest(
+    `/api/v1/inbox/todos/${encodeURIComponent(todoId)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 export async function listTaskArtifacts(

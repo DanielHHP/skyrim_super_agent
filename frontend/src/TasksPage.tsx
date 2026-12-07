@@ -7,6 +7,7 @@ import {
 
 import {
   ApiError,
+  answerTask,
   cancelTask,
   createTask,
   fetchArtifactText,
@@ -30,6 +31,7 @@ type DetailTab = "run" | "requirements" | "artifacts" | "usage";
 const STATUS_LABELS: Record<string, string> = {
   queued: "排队中",
   running: "执行中",
+  waiting_confirmation: "等待澄清",
   succeeded: "执行完成",
   failed: "失败",
   cancelled: "已取消",
@@ -47,6 +49,8 @@ const EVENT_LABELS: Record<string, string> = {
   started: "开始执行",
   output: "运行输出",
   tool: "Connector 工具调用",
+  waiting: "等待澄清",
+  answer: "已提交澄清答复",
   warning: "提醒",
   error: "错误",
   finished: "执行结束",
@@ -168,6 +172,8 @@ export default function TasksPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [answering, setAnswering] = useState(false);
+  const [answerText, setAnswerText] = useState("");
   const [reviewComment, setReviewComment] = useState("");
   const [reviewing, setReviewing] = useState(false);
   const [preview, setPreview] = useState<{
@@ -367,6 +373,29 @@ export default function TasksPage() {
     }
   };
 
+  const answerPending = async () => {
+    if (!detail?.pending_confirmation || !answerText.trim()) {
+      return;
+    }
+    setAnswering(true);
+    setError(null);
+    try {
+      await answerTask(detail.task_id, {
+        request_id: detail.pending_confirmation.request_id,
+        content: answerText.trim(),
+        expected_task_version:
+          detail.pending_confirmation.expected_task_version,
+      });
+      setAnswerText("");
+      setDetail(await getTask(detail.task_id));
+      setNotice("澄清答复已提交；任务仍由原 Task 调度与执行链路继续。");
+    } catch (caught) {
+      setError(`提交澄清答复失败：${errorText(caught)}`);
+    } finally {
+      setAnswering(false);
+    }
+  };
+
   const review = async (status: "accepted" | "changes_requested") => {
     if (!detail) {
       return;
@@ -476,6 +505,40 @@ export default function TasksPage() {
         {detail && (
           <div className="task-detail-grid">
             <main className="task-detail-main">
+              {detail.pending_confirmation && (
+                <section className="task-pending">
+                  <div>
+                    <span>需要你的确认</span>
+                    <h2>{detail.pending_confirmation.question}</h2>
+                    <p>
+                      问题版本{" "}
+                      {detail.pending_confirmation.content_version}，任务版本{" "}
+                      {detail.pending_confirmation.expected_task_version}。
+                      答复只提交到原 Task，不会新建替代任务。
+                    </p>
+                  </div>
+                  <label>
+                    <span className="sr-only">澄清答复</span>
+                    <textarea
+                      rows={4}
+                      value={answerText}
+                      maxLength={32768}
+                      placeholder="输入你的答复"
+                      onChange={(event) =>
+                        setAnswerText(event.target.value)
+                      }
+                    />
+                  </label>
+                  <button
+                    className="button button--primary"
+                    type="button"
+                    disabled={answering || !answerText.trim()}
+                    onClick={() => void answerPending()}
+                  >
+                    {answering ? "正在提交…" : "提交澄清答复"}
+                  </button>
+                </section>
+              )}
               <div className="task-tabs" role="tablist" aria-label="任务详情">
                 {(
                   [
@@ -574,6 +637,10 @@ export default function TasksPage() {
                   <div>
                     <dt>任务草案</dt>
                     <dd>{detail.source_draft_id || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>Inbox 建议</dt>
+                    <dd>{detail.source_proposal_id || "—"}</dd>
                   </div>
                   <div>
                     <dt>关联任务</dt>
@@ -901,7 +968,9 @@ function RunPanel({
           <h2>执行过程</h2>
           <p>事件来自 Runtime 后台消费者保存的记录。</p>
         </div>
-        {detail.status === "running" && (
+        {["queued", "running", "waiting_confirmation"].includes(
+          detail.status,
+        ) && (
           <button
             className="button button--danger"
             type="button"

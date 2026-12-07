@@ -8,6 +8,7 @@ from app.agents.errors import AgentServiceError
 from app.automation.errors import AutomationServiceError
 from app.chat.errors import ChatServiceError
 from app.connectors.errors import ConnectorServiceError
+from app.inbox.errors import InboxServiceError
 from app.skills.errors import SkillServiceError
 from app.tasks.errors import TaskServiceError
 
@@ -71,6 +72,17 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConnectorServiceError)
     async def connector_error(
         request: Request, exc: ConnectorServiceError
+    ) -> JSONResponse:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+
+    @app.exception_handler(InboxServiceError)
+    async def inbox_error(
+        request: Request, exc: InboxServiceError
     ) -> JSONResponse:
         return respond(
             request,

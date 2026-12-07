@@ -48,6 +48,11 @@ def parse_args() -> argparse.Namespace:
         "--task-mode",
         choices=("generic", "coding", "content"),
     )
+    parser.add_argument(
+        "--inbox-mode",
+        choices=("analysis", "advancement"),
+    )
+    parser.add_argument("--clarification", action="store_true")
     parser.add_argument("--session-id", default="mock-session")
     parser.add_argument("--resume-session")
     parser.add_argument("--model")
@@ -408,6 +413,96 @@ async def call_external_connectors(goal: str) -> None:
 def run(args: argparse.Namespace, goal: str) -> int:
     session_id = args.resume_session or args.session_id
     user_goal = os.environ.get("SUPERAGENT_USER_GOAL", goal)
+    if args.inbox_mode == "analysis":
+        payload = _extract_marked_json(user_goal, "INBOX_INPUT_JSON:")
+        result = _inbox_analysis_result(payload)
+        emit(
+            {
+                "type": "mock",
+                "event": "session",
+                "session_id": session_id,
+                "test_data": True,
+            }
+        )
+        mock_output(
+            "Mock Inbox 分析完成；结果为确定性测试数据，不是真实模型输出。"
+        )
+        _emit_mock_usage()
+        emit(
+            {
+                "type": "mock",
+                "event": "finished",
+                "test_data": True,
+                "is_error": False,
+                "result": json.dumps(
+                    result, ensure_ascii=False, separators=(",", ":")
+                ),
+            }
+        )
+        return 0
+    if args.inbox_mode == "advancement":
+        payload = _extract_marked_json(
+            user_goal, "INBOX_ADVANCEMENT_JSON:"
+        )
+        result = _inbox_advancement_result(payload)
+        emit(
+            {
+                "type": "mock",
+                "event": "session",
+                "session_id": session_id,
+                "test_data": True,
+            }
+        )
+        mock_output(
+            "Mock Inbox 澄清判断完成；结果为确定性测试数据。"
+        )
+        _emit_mock_usage()
+        emit(
+            {
+                "type": "mock",
+                "event": "finished",
+                "test_data": True,
+                "is_error": False,
+                "result": json.dumps(
+                    result, ensure_ascii=False, separators=(",", ":")
+                ),
+            }
+        )
+        return 0
+    if (
+        args.clarification
+        and "按已确认清单 C1 检查" not in user_goal
+    ):
+        emit(
+            {
+                "type": "mock",
+                "event": "session",
+                "session_id": session_id,
+                "test_data": True,
+            }
+        )
+        mock_output(
+            "Mock Task 需要员工确认检查清单（测试数据）。"
+        )
+        _emit_mock_usage()
+        emit(
+            {
+                "type": "mock",
+                "event": "finished",
+                "test_data": True,
+                "is_error": False,
+                "result": json.dumps(
+                    {
+                        "type": "clarification",
+                        "question": "这次按哪份已确认清单检查？",
+                        "allowed_actions": ["answer"],
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            }
+        )
+        return 0
     if args.task_mode:
         write_task_artifacts(args.task_mode)
     emit(
@@ -522,19 +617,7 @@ def run(args: argparse.Namespace, goal: str) -> int:
         time.sleep(min(args.delay_ms, 60_000) / 1000)
 
     if args.scenario != "failure":
-        emit(
-            {
-                "type": "mock",
-                "event": "usage",
-                "test_data": True,
-                "usage": {
-                    "input_tokens": 12,
-                    "output_tokens": 34,
-                    "cache_read_tokens": 0,
-                    "cache_write_tokens": 0,
-                },
-            }
-        )
+        _emit_mock_usage()
     is_error = args.scenario == "error_result"
     emit(
         {
@@ -552,6 +635,170 @@ def run(args: argparse.Namespace, goal: str) -> int:
     if args.exit_code is not None:
         return args.exit_code
     return 0
+
+
+def _emit_mock_usage() -> None:
+    emit(
+        {
+            "type": "mock",
+            "event": "usage",
+            "test_data": True,
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 34,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+            },
+        }
+    )
+
+
+def _extract_marked_json(goal: str, marker: str) -> dict[str, Any]:
+    offset = goal.find(marker)
+    if offset < 0:
+        raise RuntimeError("Mock Inbox input contract is missing")
+    start = goal.find("{", offset + len(marker))
+    if start < 0:
+        raise RuntimeError("Mock Inbox input JSON is missing")
+    try:
+        payload, _end = json.JSONDecoder().raw_decode(goal[start:])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Mock Inbox input JSON is invalid") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("Mock Inbox input JSON must be an object")
+    return payload
+
+
+def _inbox_analysis_result(payload: dict[str, Any]) -> dict[str, Any]:
+    batch_id = str(payload.get("batch_id") or "")
+    raw_events = payload.get("events")
+    events = [
+        item
+        for item in raw_events
+        if isinstance(item, dict) and item.get("event_id")
+    ] if isinstance(raw_events, list) else []
+    candidates = [
+        item
+        for item in payload.get("task_candidates", [])
+        if isinstance(item, dict) and item.get("task_id")
+    ] if isinstance(payload.get("task_candidates"), list) else []
+    proposals: list[dict[str, Any]] = []
+
+    def add(
+        key: str,
+        disposition: str,
+        event: dict[str, Any],
+        explanation: str,
+        **extra: Any,
+    ) -> None:
+        if len(proposals) >= 10:
+            return
+        proposals.append(
+            {
+                "proposal_key": key,
+                "disposition": disposition,
+                "source_event_ids": [str(event["event_id"])],
+                "explanation": explanation,
+                **extra,
+            }
+        )
+
+    member_events: list[dict[str, Any]] = []
+    has_existing = False
+    for index, event in enumerate(events):
+        text = str(event.get("text") or "")
+        key = f"e{index + 1}"
+        if "无需处理" in text:
+            add(key, "ignore", event, "测试消息明确标记为无需处理。")
+        elif "汇总" in text:
+            add(key, "summary", event, "员工要求了解这一批消息的摘要。")
+        elif "补偿" in text:
+            add(
+                key,
+                "human_todo",
+                event,
+                "补偿策略属于员工作出的业务决定。",
+                title="确认会员补偿方案",
+                detail="消息询问是否补偿受影响会员，需要员工决定。",
+            )
+        elif "提醒" in text:
+            add(
+                key,
+                "notify",
+                event,
+                "消息要求员工知悉，不创建外部通知或任务。",
+                title="查看会员提醒异常",
+            )
+        if "已有任务" in text and candidates and not has_existing:
+            add(
+                key,
+                "existing_task",
+                event,
+                "服务端候选任务与可信线程匹配。",
+                existing_task_id=str(candidates[0]["task_id"]),
+            )
+            has_existing = True
+        if "会员到期提醒没有发送" in text:
+            member_events.append(event)
+
+    if member_events:
+        source_ids = [
+            str(item["event_id"])
+            for item in events
+            if "补偿" not in str(item.get("text") or "")
+        ][:10]
+        if len(source_ids) < len(member_events):
+            source_ids = [str(item["event_id"]) for item in member_events]
+        proposals.insert(
+            0,
+            {
+                "proposal_key": "member-reminder-task",
+                "disposition": "task_candidate",
+                "source_event_ids": source_ids,
+                "explanation": "同线程消息给出了异常、复现资料和验收线索。",
+                "title": "修复会员提醒",
+                "goal": "排查并修复受控测试场景中的会员到期提醒未发送问题。",
+                "acceptance_criteria": (
+                    "依据复现步骤验证问题，完成修复并通过指定测试。"
+                ),
+            },
+        )
+    return {
+        "batch_id": batch_id,
+        "summary": (
+            f"Mock 固定批次分析完成，共审阅 {len(events)} 条消息。"
+            "这是确定性测试数据。"
+        ),
+        "proposals": proposals[:10],
+    }
+
+
+def _inbox_advancement_result(
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    request_id = str(payload.get("request_id") or "")
+    answer_value = str(payload.get("answer_value") or "")
+    evidence_ref = str(payload.get("evidence_ref") or "")
+    question = str(payload.get("question") or "")
+    if (
+        request_id
+        and answer_value
+        and evidence_ref
+        and "清单" in question
+        and "C1" in answer_value
+    ):
+        return {
+            "action": "answer",
+            "request_id": request_id,
+            "evidence_refs": [evidence_ref],
+            "answer": answer_value,
+        }
+    return {
+        "action": "escalate",
+        "request_id": request_id,
+        "evidence_refs": [],
+        "reason": "资料中没有登记可以自动代答的确定答案。",
+    }
 
 
 def write_task_artifacts(task_mode: str) -> None:

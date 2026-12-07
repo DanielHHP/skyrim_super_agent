@@ -1,6 +1,67 @@
 # 验收报告
 
-验收日期：2026-12-03（第 12 节）；历史记录保留原验收日期
+验收日期：2026-12-07（第 13 节）；历史记录保留原验收日期
+
+## 第 13 节：Inbox、事件队列与任务 AI 执行
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `python -m py_compile $(rg --files app migrations | tr '\n' ' ')` | 通过 |
+| Alembic 一致性 | `uv run alembic check` | `No new upgrade operations detected.` |
+| 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过，迁移到 `0008 (head)` |
+| 后端完整测试 | `uv run pytest -q` | 121 passed，1 个可选 Docker Runtime 项跳过 |
+| 前端测试 | `npm test` | 20 passed |
+| 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过；默认阿里云 PyPI |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+
+自动化覆盖：
+
+- 同员工/来源/外部 ID 重投返回原 Event，`duplicate=true` 且正文不被覆盖；
+- 登记简单应答直接 `IGNORE`，不进入批次；非定向紧急词保持 P2 并记录未升级
+  原因；
+- P1 在 3599 秒不领取、3601 秒才领取；固定成员按可信线程和优先级形成，
+  来源、owner、定向和紧急属性不能由请求任意提交；
+- 一个固定批次通过独立 Mock Runtime 产生 ignore、summary、notify、
+  human_todo、existing_task、task_candidate 六类结果；分析 Run、实际用量、
+  摘要、来源和清理确认真实落库；
+- 人待办完成带版本和幂等键；确认任务建议前无 Task，确认后创建唯一 queued
+  Task，重复确认返回同一 Task 且 `reused=true`；
+- Mock Task 首次停在 `waiting_confirmation`；错误 Task 版本返回 409；正确
+  答复后继续同一 Task Run，相同答复重放、不同答复冲突；
+- 默认关闭代答时工作项明确要求员工处理；显式开启后只对登记问题、C1 材料和
+  固定答案执行独立 `inbox_advancement` Run，并真实记录证据与 Action；
+- 前后端回归覆盖 Chat、普通 Task、Automation、MCP 两轮确认、Agent/Skill/
+  Connector 和新增 Inbox/Task 澄清页面。
+
+### Compose 端到端冒烟
+
+使用新构建的 backend/frontend 镜像经 Nginx `8080` 执行：
+
+| 检查 | 结果 |
+| --- | --- |
+| 就绪检查 | `/api/v1/health/ready=200`，数据库 `up` |
+| 受控注入 | Event `20f93dd0-65e2-4bc8-b057-c8d86dbf2f43`，P0、pending |
+| 固定批次建议 | Proposal `1c1aa496-d9c9-406b-bb1e-1863b2020c82`，task_candidate、pending |
+| 确认 | Task `feb85f39-bb79-4121-a210-031db34f79c7`，queued |
+| 等待澄清 | Request `0e41a009-984f-4e2a-b9ec-683a2817fb67`，原问题为检查清单 |
+| 人工答复 | Task 回到 queued，Task 版本从 2 增至 3 |
+| 最终执行 | `succeeded`；唯一 Run `9f4065ee-6d97-43dc-8d00-1f906f1a412f`，无运行错误 |
+
+### 验证边界
+
+- 只验证受控 Mock 来源和 Mock Runtime；没有连接真实飞书、钉钉、邮件或
+  Webhook，也不声称统一出站队列已实现。
+- 真实 Codex 的后台只读用途未验证。非 Mock 默认适配器会以
+  `unsupported_purpose` 失败，不回退到 Local 任意工具。
+- 单进程调度、owner 互斥和 Runtime 总并发上限已验证；没有多节点租约、
+  分布式领取、长期语义事件簇或跨机器接管。
+- 固定代答仅证明资料、问题版本、策略、预算和原子答复链路，不代表一般业务
+  问答可以由模型自由代答。
+- Compose 构建已通过；本轮没有新增真实外部渠道或长时间集群运行验收。
 
 ## 第 12 节：Agent、SuperAgent、Skill 与任务分派
 

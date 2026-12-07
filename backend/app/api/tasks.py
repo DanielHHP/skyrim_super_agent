@@ -33,6 +33,14 @@ class ReviewTaskRequest(BaseModel):
     comment: str | None = None
 
 
+class AnswerTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    content: str
+    expected_task_version: int
+
+
 def _service(request: Request) -> TaskService:
     return request.app.state.task_service
 
@@ -81,6 +89,21 @@ async def task_events(
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(request: Request, task_id: str) -> JSONResponse:
     return ok(request, await _service(request).cancel(task_id))
+
+
+@router.post("/tasks/{task_id}/answer")
+async def answer_task(
+    request: Request, task_id: str, payload: AnswerTaskRequest
+) -> JSONResponse:
+    return ok(
+        request,
+        await _service(request).answer_waiting(
+            task_id,
+            request_id=payload.request_id,
+            answer=payload.content,
+            expected_task_version=payload.expected_task_version,
+        ),
+    )
 
 
 @router.get("/input-templates")

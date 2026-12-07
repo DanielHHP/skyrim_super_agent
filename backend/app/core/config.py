@@ -37,6 +37,7 @@ class Settings(BaseSettings):
         PROJECT_ROOT / "run" / "runtime-workspaces"
     )
     runtime_default_timeout_seconds: float = 120
+    runtime_max_concurrency: int = 4
     runtime_event_buffer_bytes: int = 1024 * 1024
     runtime_display_output_bytes: int = 64 * 1024
     runtime_protocol_line_bytes: int = 4 * 1024 * 1024
@@ -121,6 +122,35 @@ class Settings(BaseSettings):
     automation_max_goal_bytes: int = 32 * 1024
     automation_max_acceptance_bytes: int = 32 * 1024
     automation_runs_page_size: int = 20
+
+    inbox_identity: str = "local-dev-user"
+    inbox_mock_source_enabled: bool = True
+    inbox_scheduler_enabled: bool = True
+    inbox_scheduler_scan_seconds: float = 5
+    inbox_tracking_scan_seconds: float = 10
+    inbox_analysis_max_concurrency: int = 1
+    inbox_max_events_per_batch: int = 50
+    inbox_scan_candidate_limit: int = 300
+    inbox_input_max_bytes: int = 64 * 1024
+    inbox_event_text_max_bytes: int = 32 * 1024
+    inbox_result_max_bytes: int = 64 * 1024
+    inbox_summary_max_bytes: int = 8 * 1024
+    inbox_explanation_max_bytes: int = 4 * 1024
+    inbox_goal_max_bytes: int = 32 * 1024
+    inbox_acceptance_max_bytes: int = 32 * 1024
+    inbox_detail_max_bytes: int = 8 * 1024
+    inbox_proposal_ttl_seconds: int = 30 * 60
+    inbox_p1_wait_seconds: int = 60 * 60
+    inbox_p2_wait_seconds: int = 24 * 60 * 60
+    inbox_batch_max_attempts: int = 3
+    inbox_retry_delay_seconds: int = 60
+    inbox_retry_delay_2_seconds: int = 300
+    inbox_auto_create_task_enabled: bool = False
+    inbox_advance_mock_clarification_enabled: bool = False
+    inbox_advancement_daily_limit: int = 10
+    inbox_advancement_task_request_limit: int = 2
+    inbox_task_input_template_id: str = "member-feature-code"
+    inbox_mock_task_clarification: bool = True
 
     skill_max_name_chars: int = 200
     skill_max_description_chars: int = 1000

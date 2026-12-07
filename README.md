@@ -4,7 +4,9 @@ SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化�
 06 节插件化 CLI Runtime、第 07 节 Chat、第 08 节任务调度与 Watchdog、
 第 09 节 Automation，以及第 10 节平台 MCP、任务草案确认与 Skill 管理。
 第 11 节增加外部 Streamable HTTP MCP Connector；第 12 节增加可管理的
-普通 Agent、SuperAgent、多 Session、Skill 绑定、运行快照和成员草案：
+普通 Agent、SuperAgent、多 Session、Skill 绑定、运行快照和成员草案；
+第 13 节增加受控 Inbox、固定事件批次、结构化建议、人工确认建 Task、
+真实状态跟踪和默认关闭的 Mock 澄清推进：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
@@ -14,6 +16,9 @@ Automation 控制面 -> Scheduler -> 同一事务创建 queued Task
 Chat 讨论轮/继续轮 -> 短期 MCP 授权 -> Streamable HTTP MCP -> 草案/任务事务
 Agent 控制面 -> Agent 行锁与配置快照 -> Chat / Task Runtime
 SuperAgent -> prepare_agent -> 员工确认 -> create_agent -> Agent + 首个 Session
+Inbox Mock 来源 -> 去重/过滤/等待窗口 -> 固定 Batch -> 独立 Mock Runtime
+             -> Proposal -> 员工确认 -> 原 Task 调度与 Harness
+Task 状态 -> Inbox Tracking -> 工作项；受控 Mock 澄清策略 -> 原 Task Run 续跑
 ```
 
 工作台已提供真实会话创建、消息保存、流式回复、停止和刷新历史。会话、消息、
@@ -92,6 +97,71 @@ Session。新 Session 明确不自动继承其他 Session 的对话或 CLI 上�
 本次未实现账号与企业 SSO、自动长期记忆、复杂多 Agent 编排、智能模型路由、
 多机调度、自动发布，也不声称真实模型一定遵循 Skill。Mock 只证明控制面和
 MCP 协议。
+
+## Inbox 与事件队列（第 13 节）
+
+迁移到 `0008` 后，`#/inbox` 提供真实消息、建议和需要行动的工作项页面；
+Task 详情增加带版本的澄清答复。Inbox 只接收入口登记的本地 Mock fixture，
+不打开匿名公网入口，也不连接真实飞书/钉钉/邮件。
+
+| 方法与路径 | 功能 |
+| --- | --- |
+| `POST /api/v1/inbox/mock-events` | 受控 fixture 注入；重复返回原 Event |
+| `GET /api/v1/inbox/events` | 分页查看原文、级别、原因、状态和批次 |
+| `GET /api/v1/inbox/batches/{id}` | 固定成员、尝试、Run 用量、摘要与失败原因 |
+| `POST /api/v1/inbox/batches/{id}/retry` | 清理已确认后的同 Batch 有限重试 |
+| `GET /api/v1/inbox/proposals` | 六类建议与草案、Task 链接 |
+| `GET /api/v1/inbox/proposals/{id}` | 恢复建议详情和来源消息 |
+| `POST /api/v1/inbox/proposals/{id}/confirm` | 空 body；事务创建或返回同一 Task |
+| `POST /api/v1/inbox/proposals/{id}/cancel` | 只取消未消费草案 |
+| `GET /api/v1/inbox/work-items` | 摘要、提醒、人待办、任务等待和交付 |
+| `POST /api/v1/inbox/todos/{id}/resolve` | 带版本和幂等键完成/忽略人待办 |
+| `GET /api/v1/inbox/tasks/{id}/advancements` | 跟踪和受控推进历史 |
+| `POST /api/v1/tasks/{id}/answer` | 使用原 Task 请求 ID 和版本提交澄清答复 |
+
+Mock 分析通过 06 Runtime 的独立 `inbox_analysis` 用途执行，不继承前台
+MCP、Connector 或成员管理工具。分析结果严格白名单校验为 `ignore`、
+`summary`、`notify`、`human_todo`、`existing_task`、`task_candidate`。
+确认前不创建 Task；确认时 Proposal 消费、唯一来源关联、queued Task 和
+Tracking 在同一事务提交。Task 创建后仍由第 08 节 Scheduler、Worker、
+Watchdog、文件和审阅链路执行。
+
+两类自动规则独立且默认关闭：
+
+```env
+INBOX_AUTO_CREATE_TASK_ENABLED=false
+INBOX_ADVANCE_MOCK_CLARIFICATION_ENABLED=false
+```
+
+后者只处理本节创建 Mock Task 的登记问题“这次按哪份已确认清单检查？”，
+只接受材料中的 `criteria_id=C1` 和确定答案“按已确认清单 C1 检查”。
+不覆盖规格、验收、范围、预算、权限、补偿或最终审阅。策略关闭时任务停在
+`waiting_confirmation`，由 Task 页面人工回答。
+
+本地验收流程：
+
+```bash
+# 终端 1：启动并迁移
+docker compose up -d --wait mysql
+cd backend
+uv run alembic upgrade head
+INBOX_P1_WAIT_SECONDS=1 INBOX_P2_WAIT_SECONDS=1 \
+  uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+# 终端 2：注入并查询（external_event_id 由测试方保持稳定）
+curl -s http://127.0.0.1:8000/api/v1/inbox/mock-events \
+  -H 'Content-Type: application/json' \
+  -d '{"fixture_id":"member-outage","external_event_id":"demo-e1"}'
+curl -s http://127.0.0.1:8000/api/v1/inbox/proposals
+```
+
+P1/P2 默认分别等待 1 小时/24 小时；上面的低等待值是本地演示配置。自动化
+测试使用服务注入时钟精确验证 10:04:59 与 10:05:00，不修改操作系统时间。
+页面刷新只读取数据库，不伪造运行中批次或重放旧 Runtime 流。
+
+真实渠道、真实 CLI 的后台只读能力、外部通知和多节点推进没有验证。当前
+实现是单后端进程，不能声称分布式事件队列、租约接管、长期语义事件簇或
+项目自主运行。
 
 ## 本地开发
 
@@ -181,6 +251,11 @@ Chat 到真实 Task 链接、Skill CRUD/软删除和前端草案/Skill 页面。
 软删除、Agent 跨 Session 单轮锁、角色与 Skill 文件实际进入 Mock 请求并清理、
 SuperAgent 成员草案确认前后差异、MCP 创建幂等、任务分派 Agent、草案变更返回
 `DRAFT_STALE`、队列任务阻止删除，以及 Agent 管理页面。
+第 13 节测试覆盖受控来源与唯一去重、简单应答过滤、非定向紧急词不升 P0、
+P1 可控时钟、固定同线程批次、六类建议、人待办幂等、确认前无 Task、重复确认
+返回原 Task、同一 Task Run 等待后继续、默认关闭的推进策略、固定证据代答、
+版本冲突、前端真实工作项与提案确认。当前全量结果为后端 121 passed、
+1 个可选 Docker Runtime 项跳过；前端 20 passed。
 
 ## Docker Compose
 

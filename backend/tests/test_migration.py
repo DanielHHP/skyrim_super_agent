@@ -95,6 +95,18 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             "agents",
             "agent_skills",
             "agent_drafts",
+            "task_human_requests",
+            "inbox_sources",
+            "inbox_events",
+            "inbox_batches",
+            "inbox_batch_events",
+            "inbox_runs",
+            "inbox_run_events",
+            "inbox_proposals",
+            "inbox_actions",
+            "inbox_work_items",
+            "inbox_tracking",
+            "inbox_daily_budgets",
         }.issubset(chat_tables)
         message_columns = {
             row[0]: row[1]
@@ -111,6 +123,7 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             )
         }
         assert "assignee_agent_id" in task_columns
+        assert {"version", "current_request_id", "source_proposal_id"} <= task_columns
         assert connection.execute(
             text(
                 "SELECT COUNT(*) FROM agents WHERE kind = 'super' "
@@ -150,6 +163,8 @@ def test_empty_database_upgrade_and_idempotent_rerun():
         assert "connectors" not in tables_after_downgrade
         assert "agents" not in tables_after_downgrade
         assert "agent_drafts" not in tables_after_downgrade
+        assert "inbox_events" not in tables_after_downgrade
+        assert "task_human_requests" not in tables_after_downgrade
         assert "system_metadata" in tables_after_downgrade
 
     upgraded_again = run_alembic("upgrade", "head")

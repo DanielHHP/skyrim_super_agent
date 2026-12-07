@@ -71,6 +71,7 @@ def client(monkeypatch):
     )
     monkeypatch.setenv("CONNECTOR_ALLOW_LOOPBACK_HTTP", "true")
     monkeypatch.setenv("CONNECTOR_TEST_ALLOWED_HOSTS", "127.0.0.1")
+    monkeypatch.setenv("INBOX_SCHEDULER_ENABLED", "false")
     reset_caches()
     with TestClient(
         create_app(),

@@ -515,10 +515,16 @@ class ChatUsageRecord(Base):
 class TaskRecord(Base):
     __tablename__ = "tasks"
     __table_args__ = (
+        UniqueConstraint(
+            "source_proposal_id",
+            name="uq_tasks_source_proposal_id",
+        ),
         Index("ix_tasks_owner_created", "owner_identity", "created_at", "id"),
         Index("ix_tasks_status_created", "status", "created_at", "id"),
         Index("ix_tasks_source_session", "source_session_id"),
         Index("ix_tasks_source_draft", "source_draft_id"),
+        Index("ix_tasks_source_proposal", "source_proposal_id"),
+        Index("ix_tasks_current_request", "current_request_id"),
         Index(
             "ix_tasks_assignee_created",
             "assignee_agent_id",
@@ -545,6 +551,9 @@ class TaskRecord(Base):
     source_draft_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True
     )
+    source_proposal_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     assignee_agent_id: Mapped[str | None] = mapped_column(
         String(128),
         ForeignKey("agents.id", ondelete="RESTRICT"),
@@ -560,6 +569,12 @@ class TaskRecord(Base):
     )
     status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="queued"
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    current_request_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
     )
     stop_requested: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
@@ -581,6 +596,67 @@ class TaskRecord(Base):
         Boolean, nullable=True
     )
     block_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class TaskHumanRequestRecord(Base):
+    __tablename__ = "task_human_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "task_id",
+            "request_id",
+            name="uq_task_human_requests_task_request",
+        ),
+        Index(
+            "ix_task_human_requests_task_status",
+            "task_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    request_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    request_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    question: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    content_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    expected_task_version: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    allowed_actions: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="pending"
+    )
+    answer_content: Mapped[str | None] = mapped_column(
+        ChatContent, nullable=True
+    )
+    answered_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         ChatDateTime, server_default=func.now(), nullable=False
     )
@@ -804,6 +880,746 @@ class TaskArtifactRecord(Base):
     size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class InboxSourceRecord(Base):
+    __tablename__ = "inbox_sources"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_identity",
+            "source_key",
+            name="uq_inbox_sources_owner_source",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    source_key: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    source_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    fixture_version: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxBatchRecord(Base):
+    __tablename__ = "inbox_batches"
+    __table_args__ = (
+        Index(
+            "ix_inbox_batches_status_retry",
+            "status",
+            "next_retry_at",
+            "id",
+        ),
+        Index(
+            "ix_inbox_batches_owner_source_priority",
+            "owner_identity",
+            "source_instance_id",
+            "priority",
+            "status",
+        ),
+        CheckConstraint(
+            "priority IN ('P0', 'P1', 'P2')",
+            name="ck_inbox_batches_priority",
+        ),
+        CheckConstraint(
+            "status IN "
+            "('processing', 'completed', 'failed', 'interrupted')",
+            name="ck_inbox_batches_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    source_instance_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("inbox_sources.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    priority: Mapped[str] = mapped_column(String(8), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="processing"
+    )
+    active_attempt: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    input_cutoff: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    processor_version: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    input_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    summary: Mapped[str | None] = mapped_column(
+        ChatContent, nullable=True
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    error_code: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxEventRecord(Base):
+    __tablename__ = "inbox_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_identity",
+            "source_instance_id",
+            "external_event_id",
+            name="uq_inbox_events_business_key",
+        ),
+        Index(
+            "ix_inbox_events_owner_source_priority_status",
+            "owner_identity",
+            "source_instance_id",
+            "priority",
+            "status",
+            "received_at",
+            "id",
+        ),
+        Index(
+            "ix_inbox_events_batch",
+            "batch_id",
+            "id",
+        ),
+        CheckConstraint(
+            "priority IN ('P0', 'P1', 'P2', 'IGNORE')",
+            name="ck_inbox_events_priority",
+        ),
+        CheckConstraint(
+            "status IN "
+            "('pending', 'processing', 'processed', 'ignored', 'failed')",
+            name="ck_inbox_events_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    source_instance_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("inbox_sources.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    external_event_id: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    chat_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    sender_id: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    text: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    original_length: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    mentioned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    direct_message: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    urgent_signal: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    received_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    priority: Mapped[str] = mapped_column(
+        String(8), nullable=False
+    )
+    triage_reason: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="pending"
+    )
+    batch_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_batches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxBatchEventRecord(Base):
+    __tablename__ = "inbox_batch_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "event_id", name="uq_inbox_batch_events_event"
+        ),
+        UniqueConstraint(
+            "batch_id",
+            "ordinal",
+            name="uq_inbox_batch_events_batch_ordinal",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    batch_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("inbox_batches.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("inbox_events.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class InboxProposalRecord(Base):
+    __tablename__ = "inbox_proposals"
+    __table_args__ = (
+        UniqueConstraint(
+            "batch_id",
+            "proposal_key",
+            name="uq_inbox_proposals_batch_key",
+        ),
+        UniqueConstraint(
+            "task_id",
+            name="uq_inbox_proposals_task",
+        ),
+        Index(
+            "ix_inbox_proposals_owner_created",
+            "owner_identity",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "ix_inbox_proposals_draft_status",
+            "owner_identity",
+            "draft_status",
+            "draft_expires_at",
+        ),
+        CheckConstraint(
+            "disposition IN "
+            "('ignore', 'summary', 'notify', 'human_todo', "
+            "'existing_task', 'task_candidate')",
+            name="ck_inbox_proposals_disposition",
+        ),
+        CheckConstraint(
+            "draft_status IN "
+            "('none', 'pending', 'consumed', 'cancelled', 'expired')",
+            name="ck_inbox_proposals_draft_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    batch_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("inbox_batches.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    proposal_key: Mapped[str] = mapped_column(
+        String(100), nullable=False
+    )
+    disposition: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    source_refs: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False
+    )
+    explanation: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    draft_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="none"
+    )
+    draft_expires_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    draft_config: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxActionRecord(Base):
+    __tablename__ = "inbox_actions"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_identity",
+            "idempotency_key",
+            name="uq_inbox_actions_owner_idempotency",
+        ),
+        Index(
+            "ix_inbox_actions_proposal_kind",
+            "proposal_id",
+            "kind",
+        ),
+        Index(
+            "ix_inbox_actions_task_status",
+            "task_id",
+            "status",
+            "created_at",
+        ),
+        CheckConstraint(
+            "status IN "
+            "('pending', 'running', 'applied', 'escalated', "
+            "'obsolete', 'failed', 'unknown', 'cancelled')",
+            name="ck_inbox_actions_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    proposal_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_proposals.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    human_request_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("task_human_requests.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="pending"
+    )
+    target_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    expected_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    policy_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    policy_version: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    question_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    evidence_refs: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    judgment: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    actual_action: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    error_code: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxWorkItemRecord(Base):
+    __tablename__ = "inbox_work_items"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_identity",
+            "idempotency_key",
+            name="uq_inbox_work_items_owner_idempotency",
+        ),
+        Index(
+            "ix_inbox_work_items_owner_status_created",
+            "owner_identity",
+            "status",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "ix_inbox_work_items_task",
+            "task_id",
+            "type",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    detail: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    source_proposal_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_proposals.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    human_request_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("task_human_requests.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_actions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="open"
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxRunRecord(Base):
+    __tablename__ = "inbox_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "batch_id",
+            "purpose",
+            "attempt_no",
+            name="uq_inbox_runs_batch_purpose_attempt",
+        ),
+        UniqueConstraint(
+            "action_id",
+            "purpose",
+            "attempt_no",
+            name="uq_inbox_runs_action_purpose_attempt",
+        ),
+        Index(
+            "ix_inbox_runs_status_created",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    purpose: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    batch_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_batches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_actions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    attempt_no: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    runtime_ref: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    cli: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    environment: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="starting"
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cleanup_confirmed: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
+    input_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    output_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    cache_read_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    reasoning_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    usage_source: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
+    error_code: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxRunEventRecord(Base):
+    __tablename__ = "inbox_run_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id",
+            "sequence",
+            name="uq_inbox_run_events_run_sequence",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("inbox_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    sequence: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    truncated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class InboxTrackingRecord(Base):
+    __tablename__ = "inbox_tracking"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_identity",
+            "task_id",
+            name="uq_inbox_tracking_owner_task",
+        ),
+        Index(
+            "ix_inbox_tracking_due",
+            "next_check_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_proposal_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_proposals.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    last_observed_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    next_check_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    current_request_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    work_item_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_work_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class InboxDailyBudgetRecord(Base):
+    __tablename__ = "inbox_daily_budgets"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_identity",
+            "usage_date",
+            name="uq_inbox_daily_budgets_owner_date",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_identity: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    usage_date: Mapped[str] = mapped_column(
+        String(10), nullable=False
+    )
+    advancement_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 

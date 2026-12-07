@@ -42,8 +42,11 @@ TRUSTED_RUNTIME_OPTIONS = {
     "output_size",
     "delay_ms",
     "exit_code",
+    "inbox_mode",
+    "clarification",
 }
 MOCK_TASK_MODES = {"generic", "coding", "content"}
+MOCK_INBOX_MODES = {"analysis", "advancement"}
 
 
 class OutputParser(ABC):
@@ -436,6 +439,21 @@ class MockAgentAdapter(AgentAdapter):
                 "INVALID_MOCK_TASK_MODE",
                 f"unsupported mock task mode: {task_mode}",
             )
+        inbox_mode = request.runtime_options.get("inbox_mode")
+        if (
+            inbox_mode is not None
+            and inbox_mode not in MOCK_INBOX_MODES
+        ):
+            raise RuntimeSubmissionError(
+                "INVALID_MOCK_INBOX_MODE",
+                f"unsupported mock inbox mode: {inbox_mode}",
+            )
+        clarification = request.runtime_options.get("clarification")
+        if clarification not in {None, "true"}:
+            raise RuntimeSubmissionError(
+                "INVALID_MOCK_CLARIFICATION",
+                "clarification must be true when supplied",
+            )
 
     def build_launch(
         self,
@@ -456,6 +474,12 @@ class MockAgentAdapter(AgentAdapter):
             args.extend(
                 ["--task-mode", request.runtime_options["task_mode"]]
             )
+        if "inbox_mode" in request.runtime_options:
+            args.extend(
+                ["--inbox-mode", request.runtime_options["inbox_mode"]]
+            )
+        if request.runtime_options.get("clarification") == "true":
+            args.append("--clarification")
         if request.session_ref:
             args.extend(["--resume-session", request.session_ref])
         else:

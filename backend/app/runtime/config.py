@@ -16,6 +16,7 @@ class RuntimeConfig:
     default_adapter: str = "mock"
     default_environment: str = "local"
     default_timeout_seconds: float = 120
+    max_concurrency: int = 4
     event_buffer_bytes: int = 1024 * 1024
     display_output_bytes: int = 64 * 1024
     protocol_line_bytes: int = 4 * 1024 * 1024
@@ -60,6 +61,7 @@ class RuntimeConfig:
             default_adapter=settings.runtime_default_adapter,
             default_environment=settings.runtime_default_environment,
             default_timeout_seconds=settings.runtime_default_timeout_seconds,
+            max_concurrency=settings.runtime_max_concurrency,
             event_buffer_bytes=settings.runtime_event_buffer_bytes,
             display_output_bytes=settings.runtime_display_output_bytes,
             protocol_line_bytes=settings.runtime_protocol_line_bytes,
@@ -91,6 +93,7 @@ class RuntimeConfig:
             raise ValueError("at least one runtime workspace root is required")
         positive = {
             "default_timeout_seconds": self.default_timeout_seconds,
+            "max_concurrency": self.max_concurrency,
             "event_buffer_bytes": self.event_buffer_bytes,
             "display_output_bytes": self.display_output_bytes,
             "protocol_line_bytes": self.protocol_line_bytes,

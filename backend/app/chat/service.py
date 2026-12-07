@@ -426,6 +426,7 @@ class ChatService:
         request_id: str | None = None,
     ) -> ChatDisplayQueue:
         await self.ensure_recovered()
+        self._require_runtime_capacity()
         await self._retry_failed_saves()
         with self._save_failures_lock:
             if session_id in self._save_failures:
@@ -523,6 +524,7 @@ class ChatService:
         request_id: str | None = None,
     ) -> ChatDisplayQueue:
         await self.ensure_recovered()
+        self._require_runtime_capacity()
         await self._retry_failed_saves()
         with self._save_failures_lock:
             if session_id in self._save_failures:
@@ -566,6 +568,7 @@ class ChatService:
         request_id: str | None = None,
     ) -> ChatDisplayQueue:
         await self.ensure_recovered()
+        self._require_runtime_capacity()
         normalized = content.strip()
         if not normalized:
             raise ChatServiceError(
@@ -591,6 +594,14 @@ class ChatService:
         )
         queue = self._start_reserved_run(reserved)
         return queue
+
+    def _require_runtime_capacity(self) -> None:
+        if not self.runtime.admission_available():
+            raise ChatServiceError(
+                429,
+                "CHAT_CAPACITY_EXCEEDED",
+                "shared runtime capacity is exhausted; no message was saved",
+            )
 
     def _start_reserved_run(
         self, reserved: ReservedChatRun
