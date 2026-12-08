@@ -341,3 +341,17 @@
   预算和审阅始终交人。
 - 影响：启动前持久化预留 owner 日/ Task /request 预算；CLI 失败也占一次。
   人和策略竞争同一请求行锁；策略不得批准、改范围、加返工或重启终态 Task。
+
+## D-047：Chat 与 Inbox 共用 TaskDraft，保留不同确认终点
+
+- 背景：Chat 需要“员工确认草案 -> 新 Run -> MCP create_task”的两轮授权；
+  Inbox 没有 Chat Session/MCP Grant，需要确认后直接事务建 Task。两者此前
+  分别维护草案字段和状态，容易出现规则漂移。
+- 决策：`task_drafts` 增加 `source_kind` 和可空的 Chat/Inbox 来源字段；
+  Inbox `task_candidate` 也只写统一 TaskDraft，并与 Proposal 同事务创建。
+  `TaskDraftService` 统一内容、Agent 快照、有效期、状态、取消、消费和
+  queued Task 创建；Chat 仍走 confirmed 后 MCP 消费，Inbox 直接消费。
+- 影响：两类草案共用 `TaskService.create_queued_task_in_session()` 和
+  `source_draft_id`，Inbox Task 同时保留唯一 `source_proposal_id`。Inbox
+  Proposal 的草案字段保留为兼容投影，但确认、取消和状态响应以 TaskDraft
+  为准；客户端不能拿 Inbox 草案调用 Chat continue。

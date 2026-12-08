@@ -16,6 +16,8 @@ from app.db.models import (
     InboxSourceRecord,
     InboxTrackingRecord,
     InboxWorkItemRecord,
+    TaskDraftRecord,
+    TaskRecord,
     TaskRunRecord,
 )
 
@@ -43,6 +45,12 @@ def clean_inbox(client):
         database.execute(
             delete(InboxRunRecord).where(
                 InboxRunRecord.owner_identity == identity
+            )
+        )
+        database.execute(
+            delete(TaskDraftRecord).where(
+                TaskDraftRecord.owner_identity == identity,
+                TaskDraftRecord.source_kind == "inbox",
             )
         )
         database.execute(
@@ -278,22 +286,42 @@ def test_inbox_ingest_filter_fixed_batch_and_six_dispositions(client):
         for item in branch_proposals
         if item["disposition"] == "task_candidate"
     )
+    assert candidate["draft_id"]
+    assert candidate["source_kind"] == "inbox"
+    with service.session_factory() as database:
+        draft = database.scalar(
+            select(TaskDraftRecord).where(
+                TaskDraftRecord.id == candidate["draft_id"]
+            )
+        )
+        assert draft is not None
+        assert draft.source_kind == "inbox"
+        assert draft.source_proposal_id == candidate["proposal_id"]
+        assert draft.status == "pending"
     confirmed = client.post(
         f"/api/v1/inbox/proposals/{candidate['proposal_id']}/confirm",
         json={},
     )
     assert confirmed.status_code == 200, confirmed.text
     task_id = confirmed.json()["data"]["task_id"]
+    assert confirmed.json()["data"]["draft_id"] == candidate["draft_id"]
+    with service.session_factory() as database:
+        task = database.get(TaskRecord, task_id)
+        assert task is not None
+        assert task.source_draft_id == candidate["draft_id"]
+        assert task.source_proposal_id == candidate["proposal_id"]
     replay_confirm = client.post(
         f"/api/v1/inbox/proposals/{candidate['proposal_id']}/confirm",
         json={},
     ).json()["data"]
     assert replay_confirm["task_id"] == task_id
+    assert replay_confirm["draft_id"] == candidate["draft_id"]
     assert replay_confirm["reused"] is True
 
     waiting = _wait_task(client, task_id, {"waiting_confirmation"})
     assert waiting["pending_confirmation"]
     assert waiting["source_proposal_id"] == candidate["proposal_id"]
+    assert waiting["source_draft_id"] == candidate["draft_id"]
     with service.session_factory() as database:
         assert (
             database.scalar(
@@ -452,6 +480,8 @@ def test_mock_readonly_auto_task_rule_is_opt_in(client):
         if item["disposition"] == "task_candidate"
     )
     assert candidate["draft_status"] == "consumed"
+    assert candidate["draft_id"]
+    assert candidate["source_kind"] == "inbox"
     assert candidate["task_id"]
     task = _wait_task(
         client,
@@ -459,3 +489,45 @@ def test_mock_readonly_auto_task_rule_is_opt_in(client):
         {"queued", "running", "waiting_confirmation", "succeeded"},
     )
     assert task["source_proposal_id"] == candidate["proposal_id"]
+    assert task["source_draft_id"] == candidate["draft_id"]
+
+
+def test_inbox_cancel_updates_shared_task_draft(client):
+    service = client.app.state.inbox_service
+    service.clock = lambda: datetime(
+        2026, 2, 6, 1, 5, tzinfo=timezone.utc
+    )
+    _inject(
+        client,
+        "urgent-direct",
+        external_id=str(uuid.uuid4()),
+    )
+    summary = __import__("asyncio").run(service.scan_once())
+    assert summary.completed == 1
+
+    candidate = next(
+        item
+        for item in client.get(
+            "/api/v1/inbox/proposals?limit=100"
+        ).json()["data"]["proposals"]
+        if item["disposition"] == "task_candidate"
+    )
+    cancelled = client.post(
+        f"/api/v1/inbox/proposals/{candidate['proposal_id']}/cancel",
+        json={},
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    payload = cancelled.json()["data"]
+    assert payload["draft_id"] == candidate["draft_id"]
+    assert payload["draft_status"] == "cancelled"
+    with service.session_factory() as database:
+        draft = database.get(TaskDraftRecord, candidate["draft_id"])
+        proposal = database.get(
+            InboxProposalRecord, candidate["proposal_id"]
+        )
+        assert draft is not None
+        assert draft.status == "cancelled"
+        assert draft.task_id is None
+        assert proposal is not None
+        assert proposal.draft_status == "cancelled"
+        assert proposal.task_id is None

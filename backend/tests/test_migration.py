@@ -1,6 +1,8 @@
+import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -124,6 +126,19 @@ def test_empty_database_upgrade_and_idempotent_rerun():
         }
         assert "assignee_agent_id" in task_columns
         assert {"version", "current_request_id", "source_proposal_id"} <= task_columns
+        task_draft_columns = {
+            row[0]: row[1]
+            for row in connection.execute(
+                text("SHOW COLUMNS FROM task_drafts")
+            )
+        }
+        assert {"source_kind", "source_proposal_id"} <= set(
+            task_draft_columns
+        )
+        assert task_draft_columns["session_id"].startswith("varchar")
+        assert task_draft_columns["source_chat_run_id"].startswith(
+            "varchar"
+        )
         assert connection.execute(
             text(
                 "SELECT COUNT(*) FROM agents WHERE kind = 'super' "
@@ -169,4 +184,150 @@ def test_empty_database_upgrade_and_idempotent_rerun():
 
     upgraded_again = run_alembic("upgrade", "head")
     assert upgraded_again.returncode == 0, upgraded_again.stderr
+    engine.dispose()
+
+
+def test_unify_existing_inbox_task_candidate_draft():
+    engine = create_engine(Settings().database_url())
+    with engine.begin() as connection:
+        connection.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+        tables = [
+            row[0]
+            for row in connection.execute(text("SHOW TABLES"))
+        ]
+        for table in tables:
+            connection.execute(text(f"DROP TABLE IF EXISTS `{table}`"))
+        connection.execute(text("SET FOREIGN_KEY_CHECKS=1"))
+
+    to_inbox = run_alembic("upgrade", "0008")
+    assert to_inbox.returncode == 0, to_inbox.stderr
+    owner = f"migration-{uuid.uuid4()}"
+    source_id = str(uuid.uuid4())
+    batch_id = str(uuid.uuid4())
+    proposal_id = str(uuid.uuid4())
+    now = "2026-12-08 00:00:00.000000"
+    payload = {
+        "title": "迁移中的任务草案",
+        "goal": "验证已有 Inbox 候选回填",
+        "acceptance_criteria": "升级后仍可确认",
+    }
+    config = {
+        "assignee_agent_id": None,
+        "assignee_snapshot": {"name": "迁移执行者"},
+        "input_template_id": "member-feature-code",
+        "config_version": "migration",
+    }
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO inbox_sources (
+                    id, owner_identity, source_key, source_type,
+                    enabled, fixture_version, created_at, updated_at
+                ) VALUES (
+                    :id, :owner, 'migration', 'mock',
+                    1, 'v1', :now, :now
+                )
+                """
+            ),
+            {"id": source_id, "owner": owner, "now": now},
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO inbox_batches (
+                    id, owner_identity, source_instance_id, priority,
+                    thread_id, status, active_attempt, attempt_count,
+                    next_retry_at, input_cutoff, processor_version,
+                    input_bytes, summary, started_at, finished_at,
+                    error_code, error_message, created_at, updated_at
+                ) VALUES (
+                    :id, :owner, :source_id, 'P1',
+                    NULL, 'processing', 1, 1,
+                    NULL, :now, 'v1',
+                    0, NULL, :now, NULL,
+                    NULL, NULL, :now, :now
+                )
+                """
+            ),
+            {
+                "id": batch_id,
+                "owner": owner,
+                "source_id": source_id,
+                "now": now,
+            },
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO inbox_proposals (
+                    id, owner_identity, batch_id, proposal_key,
+                    disposition, source_refs, payload, explanation,
+                    draft_status, draft_expires_at, draft_config,
+                    task_id, confirmed_at, consumed_at, cancelled_at,
+                    created_at, updated_at
+                ) VALUES (
+                    :id, :owner, :batch_id, 'p1',
+                    'task_candidate', :refs, :payload, '迁移候选',
+                    'pending', :expires, :config,
+                    NULL, NULL, NULL, NULL,
+                    :now, :now
+                )
+                """
+            ),
+            {
+                "id": proposal_id,
+                "owner": owner,
+                "batch_id": batch_id,
+                "refs": json.dumps([]),
+                "payload": json.dumps(payload, ensure_ascii=False),
+                "config": json.dumps(config, ensure_ascii=False),
+                "expires": "2026-12-08 00:30:00.000000",
+                "now": now,
+            },
+        )
+
+    upgraded = run_alembic("upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stderr
+    with engine.connect() as connection:
+        draft = dict(connection.execute(
+            text(
+                """
+                SELECT source_kind, source_proposal_id, title, goal,
+                       input_template_id, assignee_name, status
+                FROM task_drafts
+                WHERE owner_identity = :owner
+                """
+            ),
+            {"owner": owner},
+        ).mappings().one())
+        assert draft == {
+            "source_kind": "inbox",
+            "source_proposal_id": proposal_id,
+            "title": payload["title"],
+            "goal": payload["goal"],
+            "input_template_id": "member-feature-code",
+            "assignee_name": "迁移执行者",
+            "status": "pending",
+        }
+
+    downgraded = run_alembic("downgrade", "0008")
+    assert downgraded.returncode == 0, downgraded.stderr
+    with engine.connect() as connection:
+        assert connection.execute(
+            text(
+                "SELECT COUNT(*) FROM inbox_proposals "
+                "WHERE id = :id"
+            ),
+            {"id": proposal_id},
+        ).scalar_one() == 1
+        columns = {
+            row[0]
+            for row in connection.execute(
+                text("SHOW COLUMNS FROM task_drafts")
+            )
+        }
+        assert "source_kind" not in columns
+    restored = run_alembic("upgrade", "head")
+    assert restored.returncode == 0, restored.stderr
     engine.dispose()

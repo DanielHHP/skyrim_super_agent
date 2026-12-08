@@ -65,6 +65,9 @@ async def lifespan(app: FastAPI):
         agents=agent_service,
     )
     mcp_platform.bind(task_service, agent_service)
+    task_draft_service = mcp_platform.task_drafts
+    if task_draft_service is None:
+        raise RuntimeError("task draft service is not available")
     skill_service = SkillService(
         settings=settings,
         session_factory=get_session_factory(),
@@ -80,6 +83,7 @@ async def lifespan(app: FastAPI):
         session_factory=get_session_factory(),
         task_service=task_service,
         agent_service=agent_service,
+        task_drafts=task_draft_service,
     )
     app.state.runtime_manager = runtime
     app.state.chat_service = chat_service
@@ -88,6 +92,7 @@ async def lifespan(app: FastAPI):
     app.state.skill_service = skill_service
     app.state.connector_service = connector_service
     app.state.agent_service = agent_service
+    app.state.task_draft_service = task_draft_service
     app.state.inbox_service = inbox_service
     try:
         await agent_service.ensure_super_agent()

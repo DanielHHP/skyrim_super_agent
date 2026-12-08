@@ -9,11 +9,11 @@ from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import select
 
 from app.db.models import ChatRunRecord, TaskDraftRecord, TaskRecord
-from app.mcp.drafts import DraftServiceError
 from app.runtime.adapters import CodexAgentAdapter, MockAgentAdapter
 from app.runtime.config import RuntimeConfig
 from app.runtime.models import RunRequest
 from app.tasks.errors import TaskServiceError
+from app.task_drafts.service import DraftServiceError
 from test_chat_api import parse_sse
 
 
@@ -95,6 +95,8 @@ def test_chat_confirmation_continue_and_real_task_link(client):
     ).json()["data"]["drafts"]
     assert len(drafts) == 1
     draft = drafts[0]
+    assert draft["source_kind"] == "chat"
+    assert draft["source_proposal_id"] is None
     assert draft["status"] == "pending"
     assert draft["task_id"] is None
     assert draft["input_template_id"] == "member-feature-code"

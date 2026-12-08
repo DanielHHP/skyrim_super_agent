@@ -126,6 +126,14 @@ MCP、Connector 或成员管理工具。分析结果严格白名单校验为 `ig
 Tracking 在同一事务提交。Task 创建后仍由第 08 节 Scheduler、Worker、
 Watchdog、文件和审阅链路执行。
 
+任务草案统一存放在 `task_drafts`，通过 `source_kind=chat|inbox` 区分来源。
+Chat 草案确认后必须进入绑定该草案的继续 Run，再由 MCP `create_task` 消费；
+Inbox `task_candidate` 在分析事务内生成同一草案模型，员工确认后直接在同事务
+创建 Task。两种来源共用有效期、状态、Agent 快照、取消、幂等和
+`TaskService.create_queued_task_in_session()`，但不互相伪造 Chat Session 或
+MCP Grant。迁移 `0009` 会把已有 Inbox 候选回填为统一草案，并为已建 Task
+补齐 `source_draft_id`。
+
 两类自动规则独立且默认关闭：
 
 ```env

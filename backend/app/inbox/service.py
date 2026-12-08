@@ -31,6 +31,7 @@ from app.db.models import (
     InboxSourceRecord,
     InboxTrackingRecord,
     InboxWorkItemRecord,
+    TaskDraftRecord,
     TaskHumanRequestRecord,
     TaskRecord,
     TaskRunRecord,
@@ -59,6 +60,7 @@ from app.runtime.models import (
 )
 from app.tasks.errors import TaskServiceError
 from app.tasks.service import TaskService, TaskUsageAccumulator
+from app.task_drafts.service import DraftServiceError, TaskDraftService
 
 inbox_log = logging.getLogger("superagent.inbox")
 UTC = timezone.utc
@@ -163,6 +165,7 @@ class InboxService:
         session_factory: Any,
         task_service: TaskService,
         agent_service: AgentService,
+        task_drafts: TaskDraftService,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.settings = settings
@@ -170,6 +173,7 @@ class InboxService:
         self.session_factory = session_factory
         self.tasks = task_service
         self.agents = agent_service
+        self.task_drafts = task_drafts
         self.identity = settings.inbox_identity.strip()
         self.clock = clock or _now_utc
         self.workspace_root = runtime.config.allowed_workspace_roots[0]
@@ -1607,6 +1611,38 @@ class InboxService:
                 )
                 database.add(proposal_record)
                 database.flush()
+                task_draft = None
+                if (
+                    proposal.disposition == "task_candidate"
+                    and expires_at is not None
+                    and draft_config is not None
+                ):
+                    try:
+                        task_draft = (
+                            self.task_drafts.create_inbox_draft_in_session(
+                                database,
+                                owner_identity=self.identity,
+                                source_proposal_id=proposal_id,
+                                title=proposal.title or "",
+                                goal=proposal.goal or "",
+                                acceptance_criteria=(
+                                    proposal.acceptance_criteria or ""
+                                ),
+                                input_template_id=(
+                                    draft_config["input_template_id"]
+                                ),
+                                assignee_agent_id=str(
+                                    draft_config["assignee_agent_id"]
+                                ),
+                                assignee_snapshot=default_executor,
+                                now=now,
+                                expires_at=expires_at,
+                            )
+                        )
+                    except DraftServiceError as exc:
+                        raise InboxServiceError(
+                            exc.status_code, exc.code, exc.message
+                        ) from exc
                 action = InboxActionRecord(
                     id=str(uuid.uuid4()),
                     owner_identity=self.identity,
@@ -1640,6 +1676,7 @@ class InboxService:
                     batch=batch,
                     proposal=proposal,
                     proposal_record=proposal_record,
+                    task_draft=task_draft,
                     action=action,
                     default_executor=default_executor,
                     events=events,
@@ -1677,6 +1714,7 @@ class InboxService:
         batch: InboxBatchRecord,
         proposal: ProposalResult,
         proposal_record: InboxProposalRecord,
+        task_draft: Any | None,
         action: InboxActionRecord,
         default_executor: dict[str, Any],
         events: list[InboxEventRecord],
@@ -1767,13 +1805,12 @@ class InboxService:
             )
             if not can_auto:
                 return None
+            if task_draft is None:
+                raise RuntimeError("task candidate draft is unavailable")
             task_id = self._create_inbox_task_sync(
                 database,
                 proposal=proposal_record,
-                assignee_agent_id=str(
-                    default_executor["agent_id"]
-                ),
-                assignee_snapshot=default_executor,
+                task_draft=task_draft,
                 now=now,
                 authorization_source="auto_rule",
                 rule_id="mock_readonly_summary",
@@ -1789,11 +1826,9 @@ class InboxService:
                 proposal_id=proposal_record.id,
                 now=now,
             )
-            proposal_record.draft_status = "consumed"
-            proposal_record.task_id = task_id
-            proposal_record.confirmed_at = now
-            proposal_record.consumed_at = now
-            proposal_record.updated_at = now
+            self._sync_proposal_with_draft(
+                proposal_record, task_draft, now
+            )
             return task_id
         return None
 
@@ -1882,36 +1917,32 @@ class InboxService:
         database: Any,
         *,
         proposal: InboxProposalRecord,
-        assignee_agent_id: str,
-        assignee_snapshot: dict[str, Any],
+        task_draft: TaskDraftRecord,
         now: datetime,
         authorization_source: str,
         rule_id: str | None,
     ) -> str:
-        payload = proposal.payload
         config = proposal.draft_config or {}
         try:
-            task_id = self.tasks.create_queued_task_in_session(
-                database,
-                title=payload.get("title"),
-                goal=str(payload.get("goal") or ""),
-                acceptance_criteria=payload.get("acceptance_criteria"),
-                input_template_id=config.get("input_template_id"),
-                owner_identity=self.identity,
-                assignee_agent_id=assignee_agent_id,
-                assignee_snapshot=assignee_snapshot,
-                source_proposal_id=proposal.id,
+            task, _reused = (
+                self.task_drafts.consume_inbox_draft_in_session(
+                    database,
+                    owner_identity=self.identity,
+                    proposal_id=proposal.id,
+                    actor=(
+                        self.identity
+                        if authorization_source == "manual_confirmation"
+                        else None
+                    ),
+                    now=now,
+                )
             )
-        except TaskServiceError as exc:
+        except DraftServiceError as exc:
             raise InboxServiceError(
                 exc.status_code, exc.code, exc.message
             ) from exc
-        database.flush()
-        task = database.scalar(
-            select(TaskRecord).where(TaskRecord.id == task_id)
-        )
-        if task is None:
-            raise RuntimeError("inbox task transaction lost its Task row")
+        if task.source_draft_id != task_draft.id:
+            raise RuntimeError("inbox draft consumed a different task")
         task_config = dict(task.config_snapshot or {})
         task_config.update(
             {
@@ -1931,7 +1962,7 @@ class InboxService:
         )
         task.config_snapshot = task_config
         task.updated_at = now
-        return task_id
+        return task.id
 
     def _add_tracking(
         self,
@@ -2069,6 +2100,16 @@ class InboxService:
                     .order_by(InboxProposalRecord.created_at.asc())
                 )
             )
+            drafts = {
+                draft.source_proposal_id: draft
+                for draft in database.scalars(
+                    select(TaskDraftRecord).where(
+                        TaskDraftRecord.source_proposal_id.in_(
+                            [item.id for item in proposals]
+                        )
+                    )
+                )
+            } if proposals else {}
         return {
             "batch_id": batch.id,
             "status": batch.status,
@@ -2101,7 +2142,10 @@ class InboxService:
                 else None
             ),
             "proposals": [
-                self._proposal_summary(item) for item in proposals
+                self._proposal_summary(
+                    item, drafts.get(item.id)
+                )
+                for item in proposals
             ],
         }
 
@@ -2158,11 +2202,24 @@ class InboxService:
                     .limit(limit + 1)
                 )
             )
+            drafts = {
+                draft.source_proposal_id: draft
+                for draft in database.scalars(
+                    select(TaskDraftRecord).where(
+                        TaskDraftRecord.source_proposal_id.in_(
+                            [item.id for item in proposals]
+                        )
+                    )
+                )
+            } if proposals else {}
         more = len(proposals) > limit
         visible = proposals[:limit]
         return {
             "proposals": [
-                self._proposal_summary(item) for item in visible
+                self._proposal_summary(
+                    item, drafts.get(item.id)
+                )
+                for item in visible
             ],
             "next_cursor": (
                 self._encode_cursor(offset + limit) if more else None
@@ -2170,18 +2227,37 @@ class InboxService:
         }
 
     def _proposal_summary(
-        self, proposal: InboxProposalRecord
+        self,
+        proposal: InboxProposalRecord,
+        draft: TaskDraftRecord | None = None,
     ) -> dict[str, Any]:
+        status = self._effective_draft_status(proposal, draft)
         return {
             "proposal_id": proposal.id,
+            "draft_id": draft.id if draft is not None else None,
+            "draft_kind": "task" if draft is not None else None,
+            "source_kind": (
+                draft.source_kind if draft is not None else None
+            ),
             "batch_id": proposal.batch_id,
             "disposition": proposal.disposition,
             "proposal_key": proposal.proposal_key,
             "explanation": proposal.explanation,
             "payload": proposal.payload,
-            "draft_status": self._effective_draft_status(proposal),
-            "expires_at": _iso_utc(proposal.draft_expires_at),
-            "task_id": proposal.task_id,
+            "draft_status": status,
+            "expires_at": _iso_utc(
+                draft.expires_at
+                if draft is not None
+                else proposal.draft_expires_at
+            ),
+            "task_id": (
+                draft.task_id if draft is not None else proposal.task_id
+            ),
+            "draft": (
+                self.task_drafts.inbox_payload(draft)
+                if draft is not None
+                else None
+            ),
             "created_at": _iso_utc(proposal.created_at),
         }
 
@@ -2211,21 +2287,36 @@ class InboxService:
                     )
                 )
             )
+            draft = database.scalar(
+                select(TaskDraftRecord).where(
+                    TaskDraftRecord.source_proposal_id == proposal.id,
+                    TaskDraftRecord.owner_identity == self.identity,
+                )
+            )
+            task_id = (
+                draft.task_id
+                if draft is not None
+                else proposal.task_id
+            )
             task = (
                 database.scalar(
                     select(TaskRecord).where(
-                        TaskRecord.id == proposal.task_id,
+                        TaskRecord.id == task_id,
                         TaskRecord.owner_identity == self.identity,
                     )
                 )
-                if proposal.task_id
+                if task_id
                 else None
             )
-        status = self._effective_draft_status(proposal)
+        status = self._effective_draft_status(proposal, draft)
         config = proposal.draft_config or {}
-        snapshot = config.get("assignee_snapshot") or {}
+        snapshot = (
+            draft.assignee_snapshot
+            if draft is not None and draft.assignee_snapshot
+            else config.get("assignee_snapshot") or {}
+        )
         return {
-            **self._proposal_summary(proposal),
+            **self._proposal_summary(proposal, draft),
             "source_events": [
                 {
                     "event_id": event.id,
@@ -2239,11 +2330,16 @@ class InboxService:
             "config_summary": (
                 {
                     "assignee_agent_id": config.get(
-                        "assignee_agent_id"
+                        "assignee_agent_id",
+                        draft.assignee_agent_id if draft else None,
                     ),
-                    "assignee_name": snapshot.get("name"),
-                    "input_template_id": config.get(
-                        "input_template_id"
+                    "assignee_name": (
+                        draft.assignee_name if draft else None
+                    ) or snapshot.get("name"),
+                    "input_template_id": (
+                        draft.input_template_id
+                        if draft is not None
+                        else config.get("input_template_id")
                     ),
                     "config_version": config.get("config_version"),
                 }
@@ -2260,8 +2356,17 @@ class InboxService:
         }
 
     def _effective_draft_status(
-        self, proposal: InboxProposalRecord
+        self,
+        proposal: InboxProposalRecord,
+        draft: TaskDraftRecord | None = None,
     ) -> str:
+        if draft is not None:
+            if (
+                draft.status == "pending"
+                and draft.expires_at <= self._now_naive
+            ):
+                return "expired"
+            return draft.status
         if (
             proposal.draft_status == "pending"
             and proposal.draft_expires_at is not None
@@ -2295,21 +2400,42 @@ class InboxService:
                     "INBOX_PROPOSAL_NOT_CONFIRMABLE",
                     "only task_candidate proposals can be confirmed",
                 )
-            if proposal.draft_status == "consumed":
-                if proposal.task_id:
+            try:
+                task_draft = (
+                    self.task_drafts.get_inbox_draft_for_proposal_in_session(
+                        database,
+                        owner_identity=self.identity,
+                        proposal_id=proposal.id,
+                        for_update=True,
+                    )
+                )
+            except DraftServiceError as exc:
+                raise InboxServiceError(
+                    409,
+                    "INBOX_DRAFT_UNAVAILABLE",
+                    exc.message,
+                ) from exc
+            if task_draft.status == "consumed":
+                if task_draft.task_id:
                     task = database.scalar(
                         select(TaskRecord).where(
-                            TaskRecord.id == proposal.task_id,
+                            TaskRecord.id == task_draft.task_id,
                             TaskRecord.owner_identity == self.identity,
                         )
                     )
+                    self._sync_proposal_with_draft(
+                        proposal, task_draft, now
+                    )
                     return {
                         "proposal_id": proposal.id,
-                        "task_id": proposal.task_id,
+                        "draft_id": task_draft.id,
+                        "task_id": task_draft.task_id,
                         "task_status": (
                             task.status if task is not None else None
                         ),
-                        "consumed_at": _iso_utc(proposal.consumed_at),
+                        "consumed_at": _iso_utc(
+                            task_draft.consumed_at
+                        ),
                         "reused": True,
                     }
                 raise InboxServiceError(
@@ -2317,39 +2443,45 @@ class InboxService:
                     "INBOX_PROPOSAL_CONSUMED_WITHOUT_TASK",
                     "proposal is consumed but has no task",
                 )
-            if proposal.draft_status != "pending":
+            if task_draft.status != "pending":
+                self._sync_proposal_with_draft(
+                    proposal, task_draft, now
+                )
+                if task_draft.status == "expired":
+                    raise InboxServiceError(
+                        409,
+                        "INBOX_PROPOSAL_EXPIRED",
+                        "proposal has expired",
+                    )
+                if task_draft.status == "cancelled":
+                    raise InboxServiceError(
+                        409,
+                        "INBOX_PROPOSAL_CLOSED",
+                        "proposal is no longer pending",
+                    )
                 raise InboxServiceError(
                     409,
                     "INBOX_PROPOSAL_CLOSED",
                     "proposal is no longer pending",
                 )
             if (
-                proposal.draft_expires_at is not None
-                and proposal.draft_expires_at <= now
+                task_draft.expires_at is not None
+                and task_draft.expires_at <= now
             ):
-                proposal.draft_status = "expired"
-                proposal.updated_at = now
+                task_draft.status = "expired"
+                task_draft.updated_at = now
+                self._sync_proposal_with_draft(
+                    proposal, task_draft, now
+                )
                 raise InboxServiceError(
                     409,
                     "INBOX_PROPOSAL_EXPIRED",
                     "proposal has expired",
                 )
-            config = proposal.draft_config or {}
-            snapshot = config.get("assignee_snapshot")
-            agent_id = config.get("assignee_agent_id")
-            if not isinstance(snapshot, dict) or not isinstance(
-                agent_id, str
-            ):
-                raise InboxServiceError(
-                    409,
-                    "INBOX_PROPOSAL_CONFIG_INVALID",
-                    "proposal execution configuration is invalid",
-                )
             task_id = self._create_inbox_task_sync(
                 database,
                 proposal=proposal,
-                assignee_agent_id=agent_id,
-                assignee_snapshot=snapshot,
+                task_draft=task_draft,
                 now=now,
                 authorization_source="manual_confirmation",
                 rule_id=None,
@@ -2365,11 +2497,9 @@ class InboxService:
                 proposal_id=proposal.id,
                 now=now,
             )
-            proposal.task_id = task_id
-            proposal.draft_status = "consumed"
-            proposal.confirmed_at = now
-            proposal.consumed_at = now
-            proposal.updated_at = now
+            self._sync_proposal_with_draft(
+                proposal, task_draft, now
+            )
             action = database.scalar(
                 select(InboxActionRecord)
                 .where(
@@ -2385,11 +2515,26 @@ class InboxService:
                 action.updated_at = now
             return {
                 "proposal_id": proposal.id,
+                "draft_id": task_draft.id,
                 "task_id": task_id,
                 "task_status": task.status,
-                "consumed_at": _iso_utc(proposal.consumed_at),
+                "consumed_at": _iso_utc(task_draft.consumed_at),
                 "reused": False,
             }
+
+    @staticmethod
+    def _sync_proposal_with_draft(
+        proposal: InboxProposalRecord,
+        draft: TaskDraftRecord,
+        now: datetime,
+    ) -> None:
+        proposal.draft_status = draft.status
+        proposal.draft_expires_at = draft.expires_at
+        proposal.task_id = draft.task_id
+        proposal.confirmed_at = draft.confirmed_at
+        proposal.consumed_at = draft.consumed_at
+        proposal.cancelled_at = draft.cancelled_at
+        proposal.updated_at = now
 
     def _cancel_proposal_sync(
         self, proposal_id: str
@@ -2410,28 +2555,63 @@ class InboxService:
                     "INBOX_PROPOSAL_NOT_FOUND",
                     "proposal not found",
                 )
-            if proposal.draft_status == "consumed":
+            try:
+                task_draft = (
+                    self.task_drafts.get_inbox_draft_for_proposal_in_session(
+                        database,
+                        owner_identity=self.identity,
+                        proposal_id=proposal.id,
+                        for_update=True,
+                    )
+                )
+            except DraftServiceError as exc:
+                raise InboxServiceError(
+                    409,
+                    "INBOX_PROPOSAL_CLOSED",
+                    exc.message,
+                ) from exc
+            if task_draft.status == "consumed":
                 raise InboxServiceError(
                     409,
                     "INBOX_PROPOSAL_ALREADY_CONSUMED",
                     "a consumed proposal cannot be cancelled; stop the Task",
                 )
-            if proposal.draft_status == "cancelled":
+            if task_draft.status == "cancelled":
+                self._sync_proposal_with_draft(
+                    proposal, task_draft, now
+                )
                 return {
                     "proposal_id": proposal.id,
+                    "draft_id": task_draft.id,
                     "draft_status": "cancelled",
-                    "cancelled_at": _iso_utc(proposal.cancelled_at),
+                    "cancelled_at": _iso_utc(
+                        task_draft.cancelled_at
+                    ),
                     "reused": True,
                 }
-            if proposal.draft_status != "pending":
+            if task_draft.status != "pending":
+                self._sync_proposal_with_draft(
+                    proposal, task_draft, now
+                )
                 raise InboxServiceError(
                     409,
                     "INBOX_PROPOSAL_CLOSED",
                     "proposal is no longer pending",
                 )
-            proposal.draft_status = "cancelled"
-            proposal.cancelled_at = now
-            proposal.updated_at = now
+            try:
+                task_draft = self.task_drafts.cancel_inbox_draft_in_session(
+                    database,
+                    owner_identity=self.identity,
+                    proposal_id=proposal.id,
+                    now=now,
+                )
+            except DraftServiceError as exc:
+                raise InboxServiceError(
+                    exc.status_code, exc.code, exc.message
+                ) from exc
+            self._sync_proposal_with_draft(
+                proposal, task_draft, now
+            )
             action = database.scalar(
                 select(InboxActionRecord)
                 .where(
@@ -2446,8 +2626,9 @@ class InboxService:
                 action.updated_at = now
             return {
                 "proposal_id": proposal.id,
+                "draft_id": task_draft.id,
                 "draft_status": "cancelled",
-                "cancelled_at": _iso_utc(proposal.cancelled_at),
+                "cancelled_at": _iso_utc(task_draft.cancelled_at),
                 "reused": False,
             }
 
@@ -2569,12 +2750,24 @@ class InboxService:
                     )
                 )
             } if proposal_ids else {}
+            drafts = {
+                draft.source_proposal_id: draft
+                for draft in database.scalars(
+                    select(TaskDraftRecord).where(
+                        TaskDraftRecord.source_proposal_id.in_(
+                            proposal_ids
+                        )
+                    )
+                )
+            } if proposal_ids else {}
         more = len(items) > limit
         visible = items[:limit]
         return {
             "work_items": [
                 self._work_item_payload(
-                    item, proposals.get(item.source_proposal_id)
+                    item,
+                    proposals.get(item.source_proposal_id),
+                    drafts.get(item.source_proposal_id),
                 )
                 for item in visible
             ],
@@ -2587,6 +2780,7 @@ class InboxService:
         self,
         item: InboxWorkItemRecord,
         proposal: InboxProposalRecord | None,
+        draft: TaskDraftRecord | None = None,
     ) -> dict[str, Any]:
         return {
             "work_item_id": item.id,
@@ -2598,7 +2792,7 @@ class InboxService:
             "task_id": item.task_id,
             "human_request_id": item.human_request_id,
             "proposal": (
-                self._proposal_summary(proposal)
+                self._proposal_summary(proposal, draft)
                 if proposal is not None
                 else None
             ),

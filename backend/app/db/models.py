@@ -1742,6 +1742,10 @@ class TaskDraftRecord(Base):
     __tablename__ = "task_drafts"
     __table_args__ = (
         UniqueConstraint("task_id", name="uq_task_drafts_task_id"),
+        UniqueConstraint(
+            "source_proposal_id",
+            name="uq_task_drafts_source_proposal",
+        ),
         Index(
             "ix_task_drafts_session_created",
             "session_id",
@@ -1749,26 +1753,56 @@ class TaskDraftRecord(Base):
             "id",
         ),
         Index("ix_task_drafts_source_run", "source_chat_run_id"),
+        Index(
+            "ix_task_drafts_owner_kind_created",
+            "owner_identity",
+            "source_kind",
+            "created_at",
+            "id",
+        ),
+        CheckConstraint(
+            "source_kind IN ('chat', 'inbox')",
+            name="ck_task_drafts_source_kind",
+        ),
+        CheckConstraint(
+            "(source_kind = 'chat' AND session_id IS NOT NULL "
+            "AND source_chat_run_id IS NOT NULL "
+            "AND source_proposal_id IS NULL) OR "
+            "(source_kind = 'inbox' AND session_id IS NULL "
+            "AND source_chat_run_id IS NULL "
+            "AND source_proposal_id IS NOT NULL)",
+            name="ck_task_drafts_source_fields",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source_kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="chat"
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
-    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    session_id: Mapped[str] = mapped_column(
+    agent_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    session_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("chat_sessions.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
-    source_chat_run_id: Mapped[str] = mapped_column(
+    source_chat_run_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("chat_runs.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     consuming_chat_run_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("chat_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    source_proposal_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("inbox_proposals.id", ondelete="RESTRICT"),
         nullable=True,
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)

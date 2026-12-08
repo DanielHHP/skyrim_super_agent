@@ -177,6 +177,9 @@ export type TaskDraftStatus =
 
 export type TaskDraft = {
   draft_id: string;
+  draft_kind?: "task";
+  source_kind?: "chat" | "inbox";
+  source_proposal_id?: string | null;
   title: string;
   goal: string;
   acceptance_criteria: string;
@@ -188,7 +191,9 @@ export type TaskDraft = {
   expires_at: string;
   task_id: string | null;
   confirmed_at: string | null;
+  consumed_at?: string | null;
   created_at: string;
+  next_action?: "confirm" | "continue_chat" | null;
 };
 
 export type AgentDraftStatus =
@@ -860,6 +865,10 @@ export type InboxEvent = {
 
 export type InboxProposal = {
   proposal_id: string;
+  draft_id?: string | null;
+  draft_kind?: "task" | null;
+  source_kind?: "inbox" | null;
+  draft?: TaskDraft | null;
   batch_id: string;
   disposition:
     | "ignore"
@@ -1017,6 +1026,7 @@ export async function confirmInboxProposal(
   proposalId: string,
 ): Promise<{
   proposal_id: string;
+  draft_id: string;
   task_id: string;
   task_status: string;
   consumed_at: string;
@@ -1032,6 +1042,7 @@ export async function cancelInboxProposal(
   proposalId: string,
 ): Promise<{
   proposal_id: string;
+  draft_id: string;
   draft_status: string;
   cancelled_at: string;
   reused: boolean;

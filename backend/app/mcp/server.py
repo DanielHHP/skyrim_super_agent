@@ -25,7 +25,6 @@ from app.agents.drafts import AgentDraftService
 from app.agents.errors import AgentServiceError
 from app.agents.service import AgentService
 from app.core.config import Settings
-from app.mcp.drafts import DraftServiceError, TaskDraftService
 from app.mcp.grants import (
     ALL_TOOLS,
     ActiveGrant,
@@ -33,6 +32,7 @@ from app.mcp.grants import (
 )
 from app.tasks.errors import TaskServiceError
 from app.tasks.service import TaskService
+from app.task_drafts.service import DraftServiceError, TaskDraftService
 
 
 def _csv(value: str) -> list[str]:

@@ -95,11 +95,12 @@ Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协�
 | 完成 | 独立 Inbox Runtime | 保存 Run 后启动、单一事件消费者、实际用量、清理确认、重启中断和不重跑 |
 | 完成 | 六分支 Schema | 严格白名单、来源校验、可见 Task 校验、Proposal/Action/草案/工作项同事务 |
 | 完成 | Inbox 确认建 Task | Proposal 行锁、人工确认、唯一来源、queued Task、Tracking 和重放 |
+| 完成 | 统一任务草案 | `task_drafts.source_kind`、Inbox 草案回填、公共确认/取消/消费和来源适配 |
 | 完成 | 原 Task 澄清能力 | Task 版本、request 历史、原子答复、同一 Task Run 续跑和版本冲突 |
 | 完成 | Tracking | 10 秒补扫、真实状态工作项、等待原因、交付审阅和来源停用安全状态 |
 | 完成 | 受控推进 | 默认关闭、固定 C1 问题/答案/证据、持久化预算、人和后台同行锁竞争 |
 | 完成 | Inbox 页面 | Mock 注入、原文安全显示、固定批次、建议确认/取消、人待办和 Task 跳转 |
-| 完成 | 第 13 节测试 | 后端 121 passed（1 Docker 项跳过）、前端 20 passed、迁移 `0008` 升降级及前后端镜像构建 |
+| 完成 | 第 13 节测试 | 后端 123 passed（1 Docker 项跳过）、前端 20 passed、迁移 `0009` 升降级及前端构建 |
 
 ## 主要交付
 

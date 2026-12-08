@@ -1,6 +1,7 @@
 # 验收报告
 
-验收日期：2026-12-07（第 13 节）；历史记录保留原验收日期
+初次验收：2026-12-07（第 13 节）；2026-12-08 补充统一任务草案；
+历史记录保留原验收日期
 
 ## 第 13 节：Inbox、事件队列与任务 AI 执行
 
@@ -10,8 +11,8 @@
 | --- | --- | --- |
 | Python 编译 | `python -m py_compile $(rg --files app migrations | tr '\n' ' ')` | 通过 |
 | Alembic 一致性 | `uv run alembic check` | `No new upgrade operations detected.` |
-| 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过，迁移到 `0008 (head)` |
-| 后端完整测试 | `uv run pytest -q` | 121 passed，1 个可选 Docker Runtime 项跳过 |
+| 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过，迁移到 `0009 (head)` |
+| 后端完整测试 | `uv run pytest -q` | 123 passed，1 个可选 Docker Runtime 项跳过 |
 | 前端测试 | `npm test` | 20 passed |
 | 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
 | Compose 配置 | `docker compose config --quiet` | 通过 |
@@ -30,6 +31,9 @@
   摘要、来源和清理确认真实落库；
 - 人待办完成带版本和幂等键；确认任务建议前无 Task，确认后创建唯一 queued
   Task，重复确认返回同一 Task 且 `reused=true`；
+- Chat 与 Inbox 的任务草案统一写入 `task_drafts`；Inbox 人工确认、自动规则
+  和取消都会同步草案状态，Task 同时保存 `source_draft_id` 与唯一
+  `source_proposal_id`；迁移测试覆盖空库升级、降级和再次升级；
 - Mock Task 首次停在 `waiting_confirmation`；错误 Task 版本返回 409；正确
   答复后继续同一 Task Run，相同答复重放、不同答复冲突；
 - 默认关闭代答时工作项明确要求员工处理；显式开启后只对登记问题、C1 材料和

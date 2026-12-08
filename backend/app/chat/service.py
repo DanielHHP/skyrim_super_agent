@@ -33,7 +33,7 @@ from app.db.models import (
     AgentRecord,
     TaskDraftRecord,
 )
-from app.mcp.drafts import DraftServiceError
+from app.task_drafts.service import DraftServiceError
 from app.mcp.grants import (
     CONTINUATION_TOOLS,
     DISCUSSION_TOOLS,
