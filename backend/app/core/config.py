@@ -31,6 +31,25 @@ class Settings(BaseSettings):
     service_name: str = "superagent-api"
     db_timeout_seconds: int = 3
 
+    auth_session_cookie: str = "superagent_session"
+    auth_session_absolute_seconds: int = 8 * 60 * 60
+    auth_session_idle_seconds: int = 30 * 60
+    auth_cookie_secure: bool = False
+    auth_require_origin: bool = True
+    auth_require_csrf: bool = True
+    auth_allowed_origins: str = (
+        "http://127.0.0.1:5173,http://localhost:5173,"
+        "http://127.0.0.1:8080,http://localhost:8080"
+    )
+    auth_login_max_failures: int = 5
+    auth_login_lock_seconds: int = 15 * 60
+    auth_max_failed_attempts: int = 10_000
+    auth_bootstrap_company_slug: str = ""
+    auth_bootstrap_company_name: str = ""
+    auth_bootstrap_username: str = ""
+    auth_bootstrap_display_name: str = ""
+    auth_bootstrap_password: SecretStr = SecretStr("")
+
     runtime_default_adapter: str = "mock"
     runtime_default_environment: str = "local"
     runtime_allowed_workspace_roots: str = str(
@@ -114,6 +133,15 @@ class Settings(BaseSettings):
     task_final_save_max_retries: int = 3
     task_final_save_retry_seconds: float = 1
     task_shutdown_timeout_seconds: float = 10
+
+    collaboration_invite_ttl_seconds: int = 24 * 60 * 60
+    collaboration_project_context_chars: int = 6000
+    collaboration_project_file_max_bytes: int = 5 * 1024 * 1024
+    collaboration_require_docker: bool = True
+    collaboration_max_projects_per_user: int = 100
+    collaboration_max_agent_members: int = 100
+    collaboration_history_limit: int = 20
+    collaboration_history_max_bytes: int = 64 * 1024
 
     automation_scheduler_enabled: bool = True
     automation_scheduler_scan_seconds: float = 30

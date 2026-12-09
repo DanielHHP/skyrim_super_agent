@@ -27,6 +27,266 @@
   color: var(--ink);
 }
 
+.login-page {
+  display: grid;
+  min-height: 100vh;
+  padding: 32px;
+  place-items: center;
+  background:
+    radial-gradient(circle at 15% 20%, #e8efff 0, transparent 34%),
+    radial-gradient(circle at 85% 75%, #f0fdf7 0, transparent 30%),
+    var(--paper);
+}
+
+.login-card {
+  width: min(100%, 460px);
+  padding: 38px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  box-shadow: 0 24px 80px rgba(15, 23, 42, 0.09);
+}
+
+.login-card h1 {
+  margin: 12px 0;
+  font-size: clamp(30px, 5vw, 42px);
+  letter-spacing: -0.04em;
+}
+
+.login-card > p {
+  margin: 0 0 24px;
+  color: var(--muted);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 26px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.login-form,
+.form-grid {
+  display: grid;
+  gap: 14px;
+}
+
+.login-form label,
+.form-grid label {
+  display: grid;
+  gap: 6px;
+}
+
+.login-form label > span,
+.form-grid label > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.login-form input,
+.form-grid input,
+.form-grid textarea,
+.form-grid select,
+.inline-controls input,
+.inline-controls select,
+.inline-controls textarea {
+  width: 100%;
+  padding: 11px 13px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+
+.form-grid textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.form-grid h2 {
+  margin: 0 0 4px;
+}
+
+.form-grid--inline {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+}
+
+.form-error {
+  padding: 11px 13px;
+  color: var(--bad);
+  background: var(--bad-soft);
+  border: 1px solid #f5c2bc;
+  border-radius: var(--radius-sm);
+}
+
+.login-footnote {
+  margin-top: 18px !important;
+  font-size: 12px;
+}
+
+.account-chip .button {
+  margin-left: 10px;
+}
+
+.section-heading,
+.heading-actions,
+.inline-controls,
+.button-row,
+.chip-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.section-heading {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.section-heading h2 {
+  margin: 0;
+}
+
+.section-heading > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.data-table th,
+.data-table td {
+  padding: 11px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+.data-table th {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.check-row {
+  display: flex !important;
+  align-items: center;
+  gap: 8px !important;
+}
+
+.check-row input {
+  width: auto;
+}
+
+.invite-list,
+.project-list,
+.file-list {
+  display: grid;
+  gap: 10px;
+}
+
+.invite-row,
+.task-list-row,
+.project-list__item,
+.file-list a {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 14px;
+  text-align: left;
+  color: inherit;
+  text-decoration: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.invite-row p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.project-wide {
+  grid-column: 1 / -1;
+}
+
+.project-list__item {
+  cursor: pointer;
+}
+
+.project-list__item:hover,
+.task-list-row:hover {
+  border-color: var(--accent);
+}
+
+.project-list__item > span {
+  display: grid;
+  gap: 3px;
+}
+
+.project-list__item small,
+.file-list span {
+  color: var(--muted);
+}
+
+.info-chip,
+.status-pill {
+  display: inline-flex;
+  padding: 4px 9px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.inline-controls {
+  margin-top: 12px;
+}
+
+.inline-controls input,
+.inline-controls select {
+  flex: 1 1 160px;
+  width: auto;
+}
+
+@media (max-width: 760px) {
+  .login-page {
+    padding: 16px;
+  }
+
+  .login-card {
+    padding: 26px 20px;
+  }
+
+  .project-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .project-wide {
+    grid-column: auto;
+  }
+}
+
 * {
   box-sizing: border-box;
 }

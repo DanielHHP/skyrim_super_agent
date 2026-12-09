@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -26,6 +27,16 @@ def mock_output(content: str) -> None:
             "test_data": True,
         }
     )
+
+
+def environment_goal(default: str) -> str:
+    encoded = os.environ.get("SUPERAGENT_USER_GOAL_B64", "")
+    if encoded:
+        try:
+            return base64.b64decode(encoded, validate=True).decode("utf-8")
+        except (ValueError, UnicodeError):
+            raise RuntimeError("SUPERAGENT_USER_GOAL_B64 is invalid")
+    return os.environ.get("SUPERAGENT_USER_GOAL", default)
 
 
 def parse_args() -> argparse.Namespace:
@@ -70,7 +81,7 @@ async def call_mcp(goal: str) -> dict[str, Any]:
 
     url = os.environ.get("SUPERAGENT_MCP_URL", "")
     token = os.environ.get("SUPERAGENT_MCP_TOKEN", "")
-    goal = os.environ.get("SUPERAGENT_USER_GOAL", goal)
+    goal = environment_goal(goal)
     draft_id = os.environ.get("SUPERAGENT_MCP_DRAFT_ID", "")
     draft_type = os.environ.get("SUPERAGENT_MCP_DRAFT_TYPE", "")
     expected_tools = {
@@ -412,7 +423,7 @@ async def call_external_connectors(goal: str) -> None:
 
 def run(args: argparse.Namespace, goal: str) -> int:
     session_id = args.resume_session or args.session_id
-    user_goal = os.environ.get("SUPERAGENT_USER_GOAL", goal)
+    user_goal = environment_goal(goal)
     if args.inbox_mode == "analysis":
         payload = _extract_marked_json(user_goal, "INBOX_INPUT_JSON:")
         result = _inbox_analysis_result(payload)

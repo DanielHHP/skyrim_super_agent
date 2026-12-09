@@ -8,22 +8,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.agents.errors import AgentServiceError
+from app.collaboration.access import require_agent_access
+from app.collaboration.errors import CollaborationError
 from app.connectors.service import BUILTIN_CONNECTOR_ID
 from app.core.config import Settings
 from app.db.models import (
     AgentRecord,
+    AgentMemberRecord,
     AgentSkillRecord,
     ChatRunRecord,
     ChatSessionRecord,
     ConnectorRecord,
+    ProjectItemRecord,
+    ProjectMemberRecord,
+    ProjectRecord,
     SkillRecord,
     TaskRecord,
+    UserRecord,
 )
 from app.runtime.manager import RuntimeManager
+from app.security.context import current_actor, current_company
 
 ACTIVE_CHAT_STATUSES = {"pending", "running", "stopping"}
 ACTIVE_TASK_STATUSES = {"queued", "running"}
@@ -95,9 +103,9 @@ class AgentService:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
-        self.identity = settings.chat_identity.strip()
+        self.default_identity = settings.chat_identity.strip()
         self.workspace_root = runtime.config.allowed_workspace_roots[0]
-        if not self.identity:
+        if not self.default_identity:
             raise ValueError("Agent identity must not be empty")
         positive = {
             "AGENT_DRAFT_TTL_SECONDS": settings.agent_draft_ttl_seconds,
@@ -118,9 +126,23 @@ class AgentService:
                 "Agent settings must be positive: " + ", ".join(invalid)
             )
 
-    async def ensure_super_agent(self) -> dict[str, Any]:
-        await asyncio.to_thread(self._ensure_super_sync)
-        return await self.get(await asyncio.to_thread(self._super_id_sync))
+    @property
+    def identity(self) -> str:
+        return current_actor(self.default_identity)
+
+    @property
+    def company_id(self) -> str | None:
+        return current_company()
+
+    async def ensure_super_agent(
+        self, owner_identity: str | None = None
+    ) -> dict[str, Any]:
+        owner = owner_identity or self.identity
+        await asyncio.to_thread(self._ensure_super_sync, owner)
+        agent_id = await asyncio.to_thread(self._super_id_sync, owner)
+        if owner_identity is None:
+            return await self.get(agent_id)
+        return await asyncio.to_thread(self._get_for_owner_sync, agent_id, owner)
 
     async def list(self) -> dict[str, Any]:
         await asyncio.to_thread(self._ensure_super_sync)
@@ -191,9 +213,11 @@ class AgentService:
     async def sessions(self, agent_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self._sessions_sync, agent_id)
 
-    async def create_session(self, agent_id: str) -> dict[str, Any]:
+    async def create_session(
+        self, agent_id: str, project_id: str | None = None
+    ) -> dict[str, Any]:
         return await asyncio.to_thread(
-            self._create_session_sync, agent_id
+            self._create_session_sync, agent_id, project_id
         )
 
     async def select_session(
@@ -403,6 +427,7 @@ class AgentService:
         )
         return {
             "agent_id": agent.id,
+            "owner_id": agent.owner_identity,
             "agent_kind": agent.kind,
             "agent_revision": agent.agent_revision,
             "name": agent.name,
@@ -608,6 +633,7 @@ class AgentService:
         agent_id = str(uuid.uuid4())
         agent = AgentRecord(
             id=agent_id,
+            company_id=self.company_id,
             owner_identity=owner,
             kind="standard",
             name=config.name,
@@ -658,10 +684,10 @@ class AgentService:
         model = parts[2] if len(parts) == 3 and parts[2] else None
         return adapter, environment, model
 
-    def _ensure_super_sync(self) -> None:
+    def _ensure_super_sync(self, owner_identity: str | None = None) -> None:
         for attempt in range(2):
             try:
-                self._ensure_super_once_sync()
+                self._ensure_super_once_sync(owner_identity)
                 return
             except IntegrityError:
                 if attempt == 1:
@@ -671,20 +697,33 @@ class AgentService:
                         "SuperAgent could not be initialized safely",
                     )
 
-    def _ensure_super_once_sync(self) -> None:
+    def _ensure_super_once_sync(
+        self, owner_identity: str | None = None
+    ) -> None:
+        owner = owner_identity or self.identity
         now = _utc_naive()
         with self.session_factory.begin() as database:
+            company_id = self.company_id or database.scalar(
+                select(UserRecord.company_id).where(UserRecord.id == owner)
+            )
+            if company_id is None:
+                raise AgentServiceError(
+                    404,
+                    "USER_NOT_FOUND",
+                    "the Agent owner is unavailable",
+                )
             existing = database.scalar(
                 select(AgentRecord).where(
-                    AgentRecord.owner_identity == self.identity,
+                    AgentRecord.owner_identity == owner,
                     AgentRecord.kind == "super",
                     AgentRecord.status == "active",
                 )
             )
             if existing is None:
                 existing = AgentRecord(
-                    id=_super_id(self.identity),
-                    owner_identity=self.identity,
+                    id=_super_id(owner),
+                    owner_identity=owner,
+                    company_id=company_id,
                     kind="super",
                     name=SUPER_NAME,
                     role_description=SUPER_ROLE,
@@ -705,19 +744,23 @@ class AgentService:
                 database.flush()
             if existing.current_session_id is None:
                 self._insert_first_session_sync(
-                    database, existing, title="SuperAgent"
+                    database,
+                    existing,
+                    title="SuperAgent",
+                    session_owner=owner,
                 )
             current_id = existing.current_session_id
         session = self._load_session_for_agent_sync(
-            self._super_id_sync(), current_id
+            self._super_id_sync(owner), current_id, owner_identity=owner
         )
         self.ensure_session_workspace(session["workspace_ref"])
 
-    def _super_id_sync(self) -> str:
+    def _super_id_sync(self, owner_identity: str | None = None) -> str:
+        owner = owner_identity or self.identity
         with self.session_factory() as database:
             record = database.scalar(
                 select(AgentRecord.id).where(
-                    AgentRecord.owner_identity == self.identity,
+                    AgentRecord.owner_identity == owner,
                     AgentRecord.kind == "super",
                     AgentRecord.status == "active",
                 )
@@ -730,14 +773,63 @@ class AgentService:
             )
         return str(record)
 
+    def _get_for_owner_sync(
+        self, agent_id: str, owner_identity: str
+    ) -> dict[str, Any]:
+        with self.session_factory() as database:
+            record = database.scalar(
+                select(AgentRecord).where(
+                    AgentRecord.id == agent_id,
+                    AgentRecord.owner_identity == owner_identity,
+                )
+            )
+            if record is None:
+                raise AgentServiceError(
+                    404, "AGENT_NOT_FOUND", "Agent not found"
+                )
+            return self._payload_from_database(database, record)
+
     def _list_sync(self) -> list[dict[str, Any]]:
         with self.session_factory() as database:
+            company_id = self.company_id
+            if not company_id:
+                return []
             records = list(
                 database.scalars(
                     select(AgentRecord)
                     .where(
-                        AgentRecord.owner_identity == self.identity,
+                        AgentRecord.company_id == company_id,
                         AgentRecord.status == "active",
+                        or_(
+                            AgentRecord.owner_identity == self.identity,
+                            exists().where(
+                                AgentMemberRecord.company_id == company_id,
+                                AgentMemberRecord.agent_id == AgentRecord.id,
+                                AgentMemberRecord.user_id == self.identity,
+                                AgentMemberRecord.active.is_(True),
+                            ),
+                            exists().where(
+                                ProjectItemRecord.company_id == company_id,
+                                ProjectItemRecord.kind == "agent",
+                                ProjectItemRecord.item_id == AgentRecord.id,
+                                ProjectItemRecord.project_id.in_(
+                                    select(ProjectMemberRecord.project_id)
+                                    .join(
+                                        ProjectRecord,
+                                        ProjectRecord.id
+                                        == ProjectMemberRecord.project_id,
+                                    )
+                                    .where(
+                                        ProjectMemberRecord.company_id
+                                        == company_id,
+                                        ProjectMemberRecord.user_id
+                                        == self.identity,
+                                        ProjectMemberRecord.active.is_(True),
+                                        ProjectRecord.status == "active",
+                                    )
+                                ),
+                            ),
+                        ),
                     )
                 )
             )
@@ -755,16 +847,25 @@ class AgentService:
 
     def _get_sync(self, agent_id: str) -> dict[str, Any]:
         with self.session_factory() as database:
-            record = database.scalar(
+            direct = database.scalar(
                 select(AgentRecord).where(
                     AgentRecord.id == agent_id,
                     AgentRecord.owner_identity == self.identity,
                 )
             )
-            if record is None:
-                raise AgentServiceError(
-                    404, "AGENT_NOT_FOUND", "Agent not found"
+            if direct is not None:
+                return self._payload_from_database(database, direct)
+            try:
+                record, _role = require_agent_access(
+                    database,
+                    company_id=self.company_id or "",
+                    actor_id=self.identity,
+                    agent_id=agent_id,
                 )
+            except CollaborationError as exc:
+                raise AgentServiceError(
+                    exc.status_code, exc.code, exc.message
+                ) from exc
             return self._payload_from_database(database, record)
 
     def _create_sync(
@@ -993,13 +1094,22 @@ class AgentService:
             agent = database.scalar(
                 select(AgentRecord).where(
                     AgentRecord.id == agent_id,
-                    AgentRecord.owner_identity == self.identity,
                 )
             )
+            if agent is not None:
+                try:
+                    agent, _role = require_agent_access(
+                        database,
+                        company_id=self.company_id or "",
+                        actor_id=self.identity,
+                        agent_id=agent_id,
+                    )
+                except CollaborationError as exc:
+                    raise AgentServiceError(
+                        exc.status_code, exc.code, exc.message
+                    ) from exc
             if agent is None:
-                raise AgentServiceError(
-                    404, "AGENT_NOT_FOUND", "Agent not found"
-                )
+                raise AgentServiceError(404, "AGENT_NOT_FOUND", "Agent not found")
             sessions = list(
                 database.scalars(
                     select(ChatSessionRecord)
@@ -1022,13 +1132,28 @@ class AgentService:
                 ],
             }
 
-    def _create_session_sync(self, agent_id: str) -> dict[str, Any]:
+    def _create_session_sync(
+        self, agent_id: str, project_id: str | None = None
+    ) -> dict[str, Any]:
         with self.session_factory.begin() as database:
-            agent = self.read_active_agent_sync(
-                database, agent_id, for_update=True
-            )
+            try:
+                agent, _role = require_agent_access(
+                    database,
+                    company_id=self.company_id or "",
+                    actor_id=self.identity,
+                    agent_id=agent_id,
+                    action="chat",
+                    for_update=True,
+                )
+            except CollaborationError as exc:
+                raise AgentServiceError(
+                    exc.status_code, exc.code, exc.message
+                ) from exc
             session_id = self._insert_first_session_sync(
-                database, agent, title="新对话"
+                database,
+                agent,
+                title="新对话",
+                project_id=project_id,
             )
         session = self._load_session_for_agent_sync(
             agent_id, session_id
@@ -1065,6 +1190,8 @@ class AgentService:
         agent: AgentRecord,
         *,
         title: str,
+        session_owner: str | None = None,
+        project_id: str | None = None,
     ) -> str:
         execution = self.resolve_execution(
             model_mode=agent.model_mode,
@@ -1072,6 +1199,7 @@ class AgentService:
             purpose="chat",
         )
         session_id = str(uuid.uuid4())
+        owner = session_owner or self.identity
         now = _utc_naive()
         config = {
             "agent_id": agent.id,
@@ -1086,7 +1214,10 @@ class AgentService:
         database.add(
             ChatSessionRecord(
                 id=session_id,
-                owner_identity=self.identity,
+                company_id=agent.company_id or self.company_id,
+                owner_identity=owner,
+                created_by=owner,
+                project_id=project_id,
                 agent_id=agent.id,
                 adapter=execution.adapter,
                 environment=execution.environment,
@@ -1107,7 +1238,11 @@ class AgentService:
         return session_id
 
     def _load_session_for_agent_sync(
-        self, agent_id: str, session_id: str | None
+        self,
+        agent_id: str,
+        session_id: str | None,
+        *,
+        owner_identity: str | None = None,
     ) -> dict[str, Any]:
         if not session_id:
             raise AgentServiceError(
@@ -1120,7 +1255,8 @@ class AgentService:
                 select(ChatSessionRecord).where(
                     ChatSessionRecord.id == session_id,
                     ChatSessionRecord.agent_id == agent_id,
-                    ChatSessionRecord.owner_identity == self.identity,
+                    ChatSessionRecord.owner_identity
+                    == (owner_identity or self.identity),
                 )
             )
             if session is None:
@@ -1367,8 +1503,27 @@ class AgentService:
             execution_config_ref=agent.execution_config_ref,
             purpose="chat",
         )
+        access_role = (
+            "owner"
+            if agent.owner_identity == self.identity
+            else "member"
+            if database.scalar(
+                select(AgentMemberRecord.id)
+                .where(
+                    AgentMemberRecord.agent_id == agent.id,
+                    AgentMemberRecord.user_id == self.identity,
+                    AgentMemberRecord.active.is_(True),
+                )
+                .limit(1)
+            )
+            is not None
+            else "project"
+        )
         return {
             "agent_id": agent.id,
+            "owner_id": agent.owner_identity,
+            "access_role": access_role,
+            "can_manage": access_role == "owner",
             "kind": agent.kind,
             "name": agent.name,
             "role_description": agent.role_description,

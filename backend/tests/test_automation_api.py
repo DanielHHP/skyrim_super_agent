@@ -41,9 +41,15 @@ def create_automation(client, payload=None):
 
 
 def scan(client):
-    return client.portal.call(
-        client.app.state.automation_service.scan_once
-    )
+    service = client.app.state.automation_service
+    user_id = client.get("/api/v1/auth/me").json()["data"]["user"][
+        "user_id"
+    ]
+    return client.portal.call(service.scan_once, user_id)
+
+
+def current_user_id(client) -> str:
+    return client.get("/api/v1/auth/me").json()["data"]["user"]["user_id"]
 
 
 def test_automation_crud_preview_revision_and_schedule_preservation(
@@ -188,7 +194,7 @@ def test_due_scan_creates_queued_task_once_and_collapses_missed_runs(
 
     assert scan(client).processed == 0
     with client.app.state.task_service.session_factory() as database:
-        identity = client.app.state.automation_service.identity
+        identity = current_user_id(client)
         assert len(
             list(
                 database.scalars(
@@ -323,9 +329,7 @@ def test_overlap_skip_interrupted_resolution_and_next_run(
     )
     assert resolved.status_code == 200, resolved.text
     first_resolution = resolved.json()["data"]
-    assert first_resolution["resolved_by"] == (
-        client.app.state.automation_service.identity
-    )
+    assert first_resolution["resolved_by"] == current_user_id(client)
     assert first_resolution["overlap_resolved_at"]
 
     repeated = client.post(
@@ -411,7 +415,7 @@ def test_trigger_rolls_back_when_template_disappears(
     assert detail["automation"]["next_run_at"] == "2026-01-05T09:00:00Z"
     assert detail["runs"] == []
     with client.app.state.task_service.session_factory() as database:
-        identity = client.app.state.automation_service.identity
+        identity = current_user_id(client)
         assert list(
             database.scalars(
                 select(TaskRecord).where(
@@ -470,7 +474,7 @@ def test_each_trigger_write_failure_rolls_back_all_three_records(
     assert detail["automation"]["next_run_at"] == "2026-01-05T09:00:00Z"
     assert detail["runs"] == []
     with task_service.session_factory() as database:
-        identity = service.identity
+        identity = current_user_id(client)
         assert list(
             database.scalars(
                 select(TaskRecord).where(
@@ -625,10 +629,14 @@ def test_automation_visibility_is_scoped_to_server_identity(
 ):
     client = automation_client
     other_id = str(uuid.uuid4())
+    company_id = client.get("/api/v1/auth/me").json()["data"]["user"][
+        "company_id"
+    ]
     with client.app.state.task_service.session_factory.begin() as database:
         database.add(
             AutomationRecord(
                 id=other_id,
+                company_id=company_id,
                 owner_identity="another-user",
                 name="不可见计划",
                 goal="secret",

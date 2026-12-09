@@ -27,6 +27,11 @@ from app.db.models import (
     TaskRecord,
     TaskRunRecord,
 )
+from app.security.context import (
+    current_actor,
+    current_company,
+    current_principal,
+)
 from app.tasks.service import ACTIVE_RUN_STATUSES, TaskService
 
 automation_log = logging.getLogger("superagent.automation")
@@ -96,15 +101,23 @@ class AutomationService:
         self.settings = settings
         self.session_factory = session_factory
         self.tasks = task_service
-        self.identity = settings.task_identity.strip()
+        self.default_identity = settings.task_identity.strip()
         self.clock = clock or _now_utc
         self._closed = False
         self._scheduler_task: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._validate_settings()
 
+    @property
+    def identity(self) -> str:
+        return current_actor(self.default_identity)
+
+    @property
+    def company_id(self) -> str | None:
+        return current_company()
+
     def _validate_settings(self) -> None:
-        if not self.identity:
+        if not self.default_identity:
             raise ValueError("task identity must not be empty")
         positive = {
             "AUTOMATION_SCHEDULER_SCAN_SECONDS": (
@@ -156,8 +169,12 @@ class AutomationService:
     def notify(self) -> None:
         self._wake.set()
 
-    async def scan_once(self) -> ScanSummary:
-        summary = await asyncio.to_thread(self._scan_sync, self._now_naive())
+    async def scan_once(
+        self, owner_identity: str | None = None
+    ) -> ScanSummary:
+        summary = await asyncio.to_thread(
+            self._scan_sync, self._now_naive(), owner_identity
+        )
         if summary.created:
             self.tasks.notify()
         return summary
@@ -272,13 +289,24 @@ class AutomationService:
                 pass
             self._wake.clear()
 
-    def _scan_sync(self, now: datetime) -> ScanSummary:
+    def _scan_sync(
+        self, now: datetime, owner_identity: str | None = None
+    ) -> ScanSummary:
+        principal = current_principal()
+        selected_owner = owner_identity or (
+            principal.user_id if principal is not None else None
+        )
+        owner_filter = (
+            (AutomationRecord.owner_identity == selected_owner,)
+            if selected_owner is not None
+            else ()
+        )
         with self.session_factory() as database:
             due_ids = list(
                 database.scalars(
                     select(AutomationRecord.id)
                     .where(
-                        AutomationRecord.owner_identity == self.identity,
+                        *owner_filter,
                         AutomationRecord.enabled.is_(True),
                         AutomationRecord.next_run_at.is_not(None),
                         AutomationRecord.next_run_at <= now,
@@ -328,7 +356,6 @@ class AutomationService:
                 select(AutomationRecord)
                 .where(
                     AutomationRecord.id == automation_id,
-                    AutomationRecord.owner_identity == self.identity,
                 )
                 .with_for_update()
             )
@@ -371,6 +398,9 @@ class AutomationService:
                 goal=automation.goal,
                 acceptance_criteria=automation.acceptance_criteria,
                 input_template_id=automation.input_template_id,
+                owner_identity=automation.owner_identity,
+                company_id=automation.company_id,
+                actor_identity=automation.owner_identity,
             )
             # There are no ORM relationships on these foreign keys, so flush
             # the Task explicitly before its AutomationRun child.
@@ -508,6 +538,7 @@ class AutomationService:
         with self.session_factory.begin() as database:
             automation = AutomationRecord(
                 id=automation_id,
+                company_id=self.company_id,
                 owner_identity=self.identity,
                 name=name,
                 goal=goal,

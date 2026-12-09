@@ -432,11 +432,12 @@ def test_unconfirmed_cleanup_is_interrupted_and_blocks_admission(
 def test_restart_marks_claimed_run_interrupted_without_retry(monkeypatch):
     from app.main import create_app
     from app.db.session import get_engine
-    from conftest import reset_caches
+    from conftest import _login_client, reset_caches
 
     monkeypatch.setenv("TASK_SCHEDULER_SCAN_SECONDS", "60")
     reset_caches()
     with TestClient(create_app(), raise_server_exceptions=False) as first:
+        _login_client(first)
         service = first.app.state.task_service
         original_claim = type(service)._claim_next_sync
         monkeypatch.setattr(service, "_claim_next_sync", lambda: None)
@@ -450,6 +451,7 @@ def test_restart_marks_claimed_run_interrupted_without_retry(monkeypatch):
         reset_caches()
 
     with TestClient(create_app(), raise_server_exceptions=False) as second:
+        _login_client(second)
         detail = second.get(f"/api/v1/tasks/{task_id}").json()["data"]
         assert detail["status"] == "interrupted"
         assert detail["run"]["error"]["code"] == "service_interrupted"

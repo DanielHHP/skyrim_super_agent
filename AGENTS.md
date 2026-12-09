@@ -7,10 +7,12 @@ SuperAgent 是面向企业员工的 AI 协作工作系统，不是个人聊天�
 当前仓库完成课程第 05 节“控制面初始化”、第 06 节“插件化运行时”、第
 07 节“Chat”、第 08 节“任务调度与 Watchdog”、第 09 节
 “Automation”、第 10 节“MCP 与 Skill”、第 11 节“外部 Connector”、
-第 12 节“超级分身”和第 13 节“事件队列与任务 AI 执行”，落地以下链路：
+第 12 节“超级分身”、第 13 节“事件队列与任务 AI 执行”和第 14 节
+“多租户、共享 Agent、项目协作与安全隔离”，落地以下链路：
 
 ```text
 浏览器 -> React/Vite 或 Nginx -> FastAPI -> MySQL
+登录会话 -> 公司/员工身份 -> CSRF/Origin -> 公共授权
 Chat 控制面 -> RuntimeManager -> Agent CLI 适配器 -> Local / Docker
 Task 控制面 -> Scheduler -> Worker/Watchdog -> RuntimeManager
 Automation 控制面 -> Scheduler -> 同事务创建 queued Task -> Task Scheduler
@@ -21,6 +23,9 @@ Inbox Mock 来源 -> 去重/过滤/等待窗口 -> 固定 Batch -> 独立 Runtim
               -> 六类 Proposal -> 员工确认 -> 原 Task 调度与 Harness
 Task 版本变化 -> Inbox Tracking -> 工作项
 登记澄清 + 默认关闭策略 -> inbox_advancement -> 原 Task Run 原子答复续跑
+普通 Agent 共享 -> 所有者确认范围 -> 受邀员工接受 -> 成员关系
+项目 -> 负责人/成员/普通 Agent -> 项目 Task -> 独立工作区与上下文快照
+撤权 -> 拒绝新请求/SSE/grant -> 停止受影响运行 -> 保留清理未确认
 ```
 
 已完成 FastAPI 应用入口、统一配置、结构化日志、请求标识、统一响应与错误结构、MySQL 连接、Alembic 首条迁移、存活/就绪检查，以及可切换的页面外壳和真实服务状态展示。
@@ -44,12 +49,17 @@ Skill 绑定、多平台 Session、运行角色与 Skill 快照、SuperAgent 成
 固定 Batch、独立分析与推进 Run、六类 Proposal、人工确认建 Task、真实状态
 Tracking、Task 版本化澄清答复，以及默认关闭的固定 Mock 代答。当前仍只支持
 本地 Mock 来源，不连接真实渠道。
+第 14 节实现公司与员工登录、Argon2id/bcrypt 凭据校验、不透明会话、
+管理员用户管理、普通 Agent 两步邀请、项目邀请/成员/资料/记忆/仓库索引、
+项目 Task、真实 actor/actor 上下文、SSE/grant 撤权和项目文件受控读取。
+首位管理员只通过受控初始化命令建立，不提供默认公开密码。
 
-当前明确不包含：账号与企业授权、跨任务工作成果目录、模型 API 适配器、持久
+当前明确不包含：SSO、部门同步、企业 OAuth、跨任务工作成果目录、模型 API 适配器、持久
 任务队列、自动重试、多机 Worker、旧 CLI 资源跨重启恢复、企业 OAuth/长期
 MCP 客户端、自动长期记忆、复杂多 Agent 编排、智能模型路由和模型切换后的
 上下文迁移；第 13 节也不包含真实渠道网关、统一出站队列、长期语义 EventCluster
-和分布式 Inbox 推进。
+和分布式 Inbox 推进；第 14 节也不包含 microVM/gVisor、分布式撤权总线、
+项目 SuperAgent 自主管理和企业级强隔离。
 相关入口必须保持禁用或标注“后续实现”，不得伪造成功结果。Chat 和 Task 的
 “后台”都是单进程内监管任务，不承诺多实例、任务式持久恢复或跨机器接管。
 真实 Agent CLI 当前只支持 Codex；Mock 是离线协议测试替身，不连接真实模型。
@@ -73,6 +83,8 @@ MCP 客户端、自动长期记忆、复杂多 Agent 编排、智能模型路由
 
 ```text
 backend/
+  app/security/     登录、密码、会话、CSRF 与可信身份上下文
+  app/collaboration/普通 Agent 共享、项目成员、资料与项目任务
   app/api/          HTTP 路由、响应与错误处理
   app/agents/       Agent CRUD、Skill/Connector 绑定、成员草案和运行资料
   app/chat/         Chat 事务、后台监管、展示队列与 SSE 契约
@@ -147,6 +159,18 @@ materials/          用户提供的外部只读输入
 - Agent 配置、Skill 绑定和 Connector 范围必须由服务端校验；浏览器不能指定
   owner、kind、任意 CLI/程序路径或环境变量。同一 Agent 的 Chat 运行在
   所有平台 Session 间共用单轮锁，Task 使用独立工作区。
+- 所有业务身份从服务端登录会话恢复；不得信任 Header/正文里的公司、actor、
+  owner 或管理员声明。Cookie 不存明文会话，写请求校验 Origin 与 CSRF；无权限
+  不可见资源返回 404，可见但动作不足返回 403。
+- 普通 Agent 共享必须先所有者确认范围、再受邀员工接受；个人 SuperAgent 不
+  可共享。项目只接受同公司有效成员，负责人只能使用创建者拥有的普通 Agent；
+  项目 Task 的 project/actor 必须由服务端推导，禁止省略 project_id 绕过。
+- 协作任务默认要求 Docker 自检成功，不得回退 Local。项目文件读取必须从可信
+  根按相对引用校验普通文件和符号链接；Compose 没有 Docker Socket 时明确拒绝
+  协作启动，不伪称容器内隔离已验证。
+- 撤权后立即拒绝新请求、SSE 与 MCP grant，撤销排队任务领取并请求停止受影响
+  运行；清理未确认继续阻塞。后台 Scheduler/Worker 必须按任务恢复可信 actor
+  与 company，不得继承线程池上一身份。
 - 旧固定教学 Agent 必须通过迁移映射为普通 Agent；SuperAgent 每身份至多一个，
   不能由客户端创建、提升或删除。成员草案和任务草案使用独立类型，只有员工
   确认并由对应继续轮消费后才能创建实体。

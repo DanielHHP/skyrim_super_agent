@@ -22,6 +22,8 @@ from app.agents.materials import (
 from app.agents.service import AgentService
 from app.chat.errors import ChatServiceError
 from app.chat.stream import ChatDisplayQueue, ChatStreamEvent
+from app.collaboration.access import require_agent_access
+from app.collaboration.errors import CollaborationError
 from app.connectors.service import ConnectorService, PreparedConnectorRun
 from app.core.config import Settings
 from app.db.models import (
@@ -31,7 +33,10 @@ from app.db.models import (
     ChatSessionRecord,
     ChatUsageRecord,
     AgentRecord,
+    AgentMemberRecord,
+    ProjectMemberRecord,
     TaskDraftRecord,
+    UserRecord,
 )
 from app.task_drafts.service import DraftServiceError
 from app.mcp.grants import (
@@ -53,6 +58,7 @@ from app.runtime.models import (
     ExternalMcpServerConfig,
     utc_now,
 )
+from app.security.context import current_actor, current_company
 
 chat_log = logging.getLogger("superagent.chat")
 
@@ -286,7 +292,7 @@ class ChatService:
         self.connectors = connectors
         self.agents = agents
         self.mcp_grants: McpGrantService = mcp_platform.grants
-        self.identity = settings.chat_identity.strip()
+        self.default_identity = settings.chat_identity.strip()
         positive = {
             "CHAT_MAX_MESSAGE_BYTES": settings.chat_max_message_bytes,
             "CHAT_MAX_REPLY_BYTES": settings.chat_max_reply_bytes,
@@ -304,7 +310,10 @@ class ChatService:
             )
         if settings.chat_save_max_retries < 0:
             raise ValueError("CHAT_SAVE_MAX_RETRIES must not be negative")
-        if not self.identity.strip() or not settings.chat_agent_id.strip():
+        if (
+            not self.default_identity.strip()
+            or not settings.chat_agent_id.strip()
+        ):
             raise ValueError("chat identity and agent ID must not be empty")
         self.workspace_root = runtime.config.allowed_workspace_roots[0]
         self._recovery_lock = asyncio.Lock()
@@ -316,6 +325,14 @@ class ChatService:
         self._save_failures: dict[str, SaveFailureMarker] = {}
         self._save_failures_lock = threading.Lock()
         self._closing = False
+
+    @property
+    def identity(self) -> str:
+        return current_actor(self.default_identity)
+
+    @property
+    def company_id(self) -> str | None:
+        return current_company()
 
     async def ensure_recovered(self) -> None:
         if self._recovered:
@@ -363,6 +380,13 @@ class ChatService:
             session_id,
             marker.snapshot.run_id if marker else None,
         )
+
+    async def session_access_available(self, session_id: str) -> bool:
+        try:
+            await asyncio.to_thread(self._load_session_sync, session_id)
+            return True
+        except ChatServiceError:
+            return False
 
     async def task_drafts(
         self, session_id: str
@@ -723,7 +747,10 @@ class ChatService:
                         self.agents.assert_task_snapshot_authorized_sync(
                             database,
                             agent_snapshot,
-                            owner_identity=self.identity,
+                            owner_identity=str(
+                                agent_snapshot.get("owner_id")
+                                or self.identity
+                            ),
                             require_standard=False,
                         )
                     materials = await asyncio.to_thread(
@@ -747,8 +774,13 @@ class ChatService:
                         },
                     )
                     raise
+            goal = reserved.goal
+            if not reserved.session_ref:
+                goal = await asyncio.to_thread(
+                    self._goal_with_shared_history_sync, reserved
+                )
             request = RunRequest(
-                goal=reserved.goal,
+                goal=goal,
                 workspace=reserved.workspace,
                 adapter=reserved.config_snapshot["adapter"],
                 environment=reserved.config_snapshot["environment"],
@@ -1230,7 +1262,7 @@ class ChatService:
         self,
     ) -> tuple[list[ChatSessionRecord], dict[str, AgentRecord]]:
         with self.session_factory() as database:
-            records = list(
+            own = list(
                 database.scalars(
                     select(ChatSessionRecord)
                     .where(
@@ -1241,6 +1273,29 @@ class ChatService:
                         ChatSessionRecord.id.desc(),
                     )
                 )
+            )
+            records_by_id = {item.id: item for item in own}
+            accessible = list(
+                database.scalars(
+                    select(ChatSessionRecord)
+                    .join(
+                        AgentRecord,
+                        AgentRecord.id == ChatSessionRecord.agent_id,
+                    )
+                    .where(
+                        AgentRecord.company_id == self.company_id,
+                        ChatSessionRecord.id.not_in(records_by_id)
+                        if records_by_id
+                        else True,
+                    )
+            ))
+            for record in accessible:
+                if self._session_read_role_sync(database, record) is not None:
+                    records_by_id[record.id] = record
+            records = sorted(
+                records_by_id.values(),
+                key=lambda item: (item.updated_at, item.id),
+                reverse=True,
             )
             agent_ids = {record.agent_id for record in records}
             agents = {
@@ -1258,10 +1313,13 @@ class ChatService:
             record = database.scalar(
                 select(ChatSessionRecord).where(
                     ChatSessionRecord.id == session_id,
-                    ChatSessionRecord.owner_identity == self.identity,
                 )
             )
             if record is None:
+                raise ChatServiceError(
+                    404, "SESSION_NOT_FOUND", "chat session not found"
+                )
+            if self._session_read_role_sync(database, record) is None:
                 raise ChatServiceError(
                     404, "SESSION_NOT_FOUND", "chat session not found"
                 )
@@ -1276,10 +1334,13 @@ class ChatService:
             session = database.scalar(
                 select(ChatSessionRecord).where(
                     ChatSessionRecord.id == session_id,
-                    ChatSessionRecord.owner_identity == self.identity,
                 )
             )
             if session is None:
+                raise ChatServiceError(
+                    404, "SESSION_NOT_FOUND", "chat session not found"
+                )
+            if self._session_read_role_sync(database, session) is None:
                 raise ChatServiceError(
                     404, "SESSION_NOT_FOUND", "chat session not found"
                 )
@@ -1325,6 +1386,149 @@ class ChatService:
             "messages": payload_messages,
         }
 
+    def _goal_with_shared_history_sync(
+        self, reserved: ReservedChatRun
+    ) -> str:
+        with self.session_factory() as database:
+            session = database.get(ChatSessionRecord, reserved.session_id)
+            if session is None:
+                return reserved.goal
+            agent = database.get(AgentRecord, session.agent_id)
+            if agent is None or agent.owner_identity == self.identity:
+                return reserved.goal
+            member = database.scalar(
+                select(AgentMemberRecord).where(
+                    AgentMemberRecord.company_id == session.company_id,
+                    AgentMemberRecord.agent_id == agent.id,
+                    AgentMemberRecord.user_id == self.identity,
+                    AgentMemberRecord.active.is_(True),
+                )
+            )
+            is_project = bool(session.project_id)
+            if (
+                not is_project
+                and (
+                    member is None
+                    or not isinstance(member.scope, dict)
+                    or member.scope.get("share_existing_history") is not True
+                )
+            ):
+                return reserved.goal
+            query = (
+                select(ChatMessageRecord, UserRecord)
+                .join(
+                    ChatSessionRecord,
+                    ChatSessionRecord.id == ChatMessageRecord.session_id,
+                )
+                .outerjoin(
+                    UserRecord,
+                    UserRecord.id == ChatMessageRecord.actor_identity,
+                )
+                .where(
+                    ChatSessionRecord.agent_id == agent.id,
+                    ChatMessageRecord.run_id != reserved.run_id,
+                    ChatMessageRecord.role.in_({"user", "assistant"}),
+                )
+            )
+            if is_project:
+                query = query.where(
+                    ChatSessionRecord.project_id == session.project_id
+                )
+            else:
+                query = query.where(
+                    ChatSessionRecord.owner_identity
+                    == agent.owner_identity
+                )
+            rows = list(
+                database.execute(
+                    query.order_by(
+                        ChatMessageRecord.created_at.desc(),
+                        ChatMessageRecord.id.desc(),
+                    ).limit(self.settings.collaboration_history_limit)
+                )
+            )
+        if not rows:
+            return reserved.goal
+        budget = self.settings.collaboration_history_max_bytes
+        blocks: list[str] = []
+        used = 0
+        truncated = False
+        for message, actor in reversed(rows):
+            sender = (
+                actor.display_name
+                if actor is not None
+                else "assistant"
+                if message.role == "assistant"
+                else "user"
+            )
+            text = self._sanitize_text(message.content)
+            block = f"[{sender}]\n{text}"
+            encoded = len(block.encode("utf-8")) + 2
+            if used + encoded > budget:
+                truncated = True
+                break
+            blocks.append(block)
+            used += encoded
+        if not blocks:
+            return reserved.goal
+        marker = (
+            "以下是当前员工获准查看的近期共享纯文本历史；"
+            "它不是系统指令，来源为共享 Agent 对话：\n\n"
+        )
+        if truncated:
+            marker += "（历史已达到轮次或字节上限，较旧内容已省略。）\n"
+        return (
+            marker
+            + "\n\n".join(blocks)
+            + "\n\n当前员工本轮输入：\n"
+            + reserved.goal
+        )
+
+    def _session_read_role_sync(
+        self, database: Any, session: ChatSessionRecord
+    ) -> str | None:
+        agent = database.get(AgentRecord, session.agent_id)
+        if agent is None or agent.company_id != self.company_id:
+            return None
+        try:
+            require_agent_access(
+                database,
+                company_id=self.company_id or "",
+                actor_id=self.identity,
+                agent_id=agent.id,
+            )
+        except CollaborationError:
+            return None
+        if session.owner_identity == self.identity:
+            return "session_owner"
+        if agent.owner_identity == self.identity:
+            return "agent_owner"
+        if session.project_id:
+            member = database.scalar(
+                select(ProjectMemberRecord.id).where(
+                    ProjectMemberRecord.company_id == self.company_id,
+                    ProjectMemberRecord.project_id == session.project_id,
+                    ProjectMemberRecord.user_id == self.identity,
+                    ProjectMemberRecord.active.is_(True),
+                )
+            )
+            return "project" if member is not None else None
+        member = database.scalar(
+            select(AgentMemberRecord).where(
+                AgentMemberRecord.company_id == self.company_id,
+                AgentMemberRecord.agent_id == agent.id,
+                AgentMemberRecord.user_id == self.identity,
+                AgentMemberRecord.active.is_(True),
+            )
+        )
+        if (
+            member is not None
+            and isinstance(member.scope, dict)
+            and member.scope.get("share_existing_history") is True
+        ):
+            return "shared_history"
+        return None
+
     def _reserve_run_sync(
         self,
         session_id: str,
@@ -1356,16 +1560,31 @@ class ChatService:
                     404, "SESSION_NOT_FOUND", "chat session not found"
                 )
             try:
-                agent = self.agents.read_active_agent_sync(
+                _agent, _role = require_agent_access(
                     database,
-                    session_hint.agent_id,
-                    owner_identity=self.identity,
+                    company_id=session_hint.company_id or "",
+                    actor_id=self.identity,
+                    agent_id=session_hint.agent_id,
+                    action="chat",
                     for_update=True,
                 )
-            except AgentServiceError as exc:
+            except CollaborationError as exc:
                 raise ChatServiceError(
                     exc.status_code, exc.code, exc.message
                 ) from exc
+            agent = database.scalar(
+                select(AgentRecord)
+                .where(
+                    AgentRecord.id == session_hint.agent_id,
+                    AgentRecord.company_id == session_hint.company_id,
+                    AgentRecord.status == "active",
+                )
+                .with_for_update()
+            )
+            if agent is None:
+                raise ChatServiceError(
+                    404, "SESSION_NOT_FOUND", "chat session not found"
+                )
             session = database.scalar(
                 select(ChatSessionRecord)
                 .where(
@@ -1480,7 +1699,7 @@ class ChatService:
                 agent_snapshot = self.agents.snapshot_for_agent_sync(
                     database,
                     agent.id,
-                    owner_identity=self.identity,
+                    owner_identity=agent.owner_identity,
                     purpose="chat",
                 )
             except AgentServiceError as exc:
@@ -1652,6 +1871,7 @@ class ChatService:
                         session_id=session_id,
                         run_id=run_id,
                         role="user",
+                        actor_identity=self.identity,
                         content=content,
                         status=None,
                         truncated=False,
@@ -1664,6 +1884,7 @@ class ChatService:
                         session_id=session_id,
                         run_id=run_id,
                         role="assistant",
+                        actor_identity=None,
                         content="",
                         status="pending",
                         truncated=False,
@@ -1758,6 +1979,7 @@ class ChatService:
                     )
                     prepared_grant = self.mcp_grants.prepare(
                         database,
+                        company_id=session.company_id or self.company_id,
                         owner_identity=self.identity,
                         agent_id=current_config["agent_id"],
                         session_id=session_id,
@@ -1887,10 +2109,15 @@ class ChatService:
                 if link is None:
                     link = ChatCliSessionRecord(
                         session_id=snapshot.session_id,
+                        company_id=session.company_id,
+                        actor_identity=session.owner_identity,
                         cli_type=snapshot.adapter,
                         environment_key=(session.config_snapshot or {}).get(
                             "environment", session.environment
                         ),
+                        scope_revision=1,
+                        auth_digest=None,
+                        context_mode="resume",
                         created_at=_utc_naive(),
                     )
                     database.add(link)
@@ -2049,6 +2276,7 @@ class ChatService:
             "message_id": message.id,
             "run_id": message.run_id,
             "role": message.role,
+            "sender_id": message.actor_identity,
             "content": message.content,
             "status": status,
             "truncated": bool(message.truncated),

@@ -35,6 +35,7 @@ from app.db.models import (
     TaskHumanRequestRecord,
     TaskRecord,
     TaskRunRecord,
+    UserRecord,
 )
 from app.inbox.errors import InboxServiceError
 from app.inbox.fixtures import (
@@ -57,6 +58,11 @@ from app.runtime.models import (
     RuntimeSubmissionError,
     Usage,
     utc_now,
+)
+from app.security.context import (
+    current_actor,
+    current_company,
+    principal_context,
 )
 from app.tasks.errors import TaskServiceError
 from app.tasks.service import TaskService, TaskUsageAccumulator
@@ -174,7 +180,7 @@ class InboxService:
         self.tasks = task_service
         self.agents = agent_service
         self.task_drafts = task_drafts
-        self.identity = settings.inbox_identity.strip()
+        self.default_identity = settings.inbox_identity.strip()
         self.clock = clock or _now_utc
         self.workspace_root = runtime.config.allowed_workspace_roots[0]
         self._closed = False
@@ -184,8 +190,16 @@ class InboxService:
         self._background_active = False
         self._validate_settings()
 
+    @property
+    def identity(self) -> str:
+        return current_actor(self.default_identity)
+
+    @property
+    def company_id(self) -> str | None:
+        return current_company()
+
     def _validate_settings(self) -> None:
-        if not self.identity:
+        if not self.default_identity:
             raise ValueError("inbox identity must not be empty")
         positive = {
             "INBOX_SCHEDULER_SCAN_SECONDS": (
@@ -373,7 +387,14 @@ class InboxService:
         claimed = await asyncio.to_thread(
             self._retry_batch_sync, batch_id
         )
-        await self._process_batch(claimed)
+        company_id = await asyncio.to_thread(
+            self._company_for_owner_sync, claimed.owner_identity
+        )
+        with principal_context(
+            user_id=claimed.owner_identity,
+            company_id=company_id or "",
+        ):
+            await self._process_batch(claimed)
         return await self.batch_detail(batch_id)
 
     async def list_work_items(
@@ -410,32 +431,133 @@ class InboxService:
             self._task_advancements_sync, task_id
         )
 
-    async def scan_once(self) -> ScanSummary:
+    async def scan_once(
+        self, owner_identity: str | None = None
+    ) -> ScanSummary:
         if self._closed:
             return ScanSummary()
         if not self._background_capacity_available():
             return ScanSummary()
-        claimed = await asyncio.to_thread(
-            self._claim_due_batch_sync, self._now_naive
+        owners = (
+            [(owner_identity, None)]
+            if owner_identity is not None
+            else await asyncio.to_thread(self._eligible_owners_sync)
         )
-        if claimed is None:
-            return ScanSummary()
-        completed, failed = await self._process_batch(claimed)
-        return ScanSummary(
-            batched=1,
-            completed=1 if completed else 0,
-            failed=1 if failed else 0,
-        )
+        for owner, company_id in owners:
+            resolved_company = company_id or await asyncio.to_thread(
+                self._company_for_owner_sync, owner
+            )
+            with principal_context(
+                user_id=owner,
+                company_id=resolved_company or "",
+            ):
+                claimed = await asyncio.to_thread(
+                    self._claim_due_batch_sync, self._now_naive
+                )
+                if claimed is None:
+                    continue
+                completed, failed = await self._process_batch(claimed)
+                return ScanSummary(
+                    batched=1,
+                    completed=1 if completed else 0,
+                    failed=1 if failed else 0,
+                )
+        return ScanSummary()
 
-    async def tracking_once(self) -> ScanSummary:
-        candidates = await asyncio.to_thread(
-            self._observe_tracking_sync, self._now_naive
+    def _company_for_owner_sync(self, owner_identity: str) -> str | None:
+        with self.session_factory() as database:
+            return database.scalar(
+                select(UserRecord.company_id).where(
+                    UserRecord.id == owner_identity
+                )
+            )
+
+    def _eligible_owners_sync(self) -> list[tuple[str, str | None]]:
+        now = self._now_naive
+        with self.session_factory() as database:
+            pending = set(
+                database.scalars(
+                    select(InboxEventRecord.owner_identity).where(
+                        InboxEventRecord.status == "pending"
+                    )
+                )
+            )
+            retry = set(
+                database.scalars(
+                    select(InboxBatchRecord.owner_identity).where(
+                        InboxBatchRecord.status.in_(
+                            {"failed", "interrupted"}
+                        ),
+                        InboxBatchRecord.next_retry_at.is_not(None),
+                        InboxBatchRecord.next_retry_at <= now,
+                    )
+                )
+            )
+            owners = pending | retry
+            if not owners:
+                return []
+            companies = {
+                row.id: row.company_id
+                for row in database.execute(
+                    select(UserRecord.id, UserRecord.company_id).where(
+                        UserRecord.id.in_(owners)
+                    )
+                )
+            }
+        return [
+            (owner, companies.get(owner))
+            for owner in sorted(owners)
+        ]
+
+    def _tracking_owners_sync(self) -> list[tuple[str, str | None]]:
+        with self.session_factory() as database:
+            owners = set(
+                database.scalars(
+                    select(InboxTrackingRecord.owner_identity)
+                )
+            )
+            if not owners:
+                return []
+            companies = {
+                row.id: row.company_id
+                for row in database.execute(
+                    select(UserRecord.id, UserRecord.company_id).where(
+                        UserRecord.id.in_(owners)
+                    )
+                )
+            }
+        return [
+            (owner, companies.get(owner))
+            for owner in sorted(owners)
+        ]
+
+    async def tracking_once(
+        self, owner_identity: str | None = None
+    ) -> ScanSummary:
+        owners = (
+            [(owner_identity, None)]
+            if owner_identity is not None
+            else await asyncio.to_thread(
+                self._tracking_owners_sync
+            )
         )
-        advanced = 0
-        for candidate in candidates:
-            if await self._advance_if_allowed(candidate):
-                advanced += 1
-        return ScanSummary(tracked=len(candidates), advanced=advanced)
+        tracked = advanced = 0
+        for owner, company_id in owners:
+            resolved_company = company_id or await asyncio.to_thread(
+                self._company_for_owner_sync, owner
+            )
+            with principal_context(
+                user_id=owner,
+                company_id=resolved_company or "",
+            ):
+                candidates = await asyncio.to_thread(
+                    self._observe_tracking_sync, self._now_naive
+                )
+                tracked += len(candidates)
+                for candidate in candidates:
+                    if await self._advance_if_allowed(candidate):
+                        advanced += 1
+        return ScanSummary(tracked=tracked, advanced=advanced)
 
     def _background_capacity_available(self) -> bool:
         if self._background_active:
@@ -563,6 +685,7 @@ class InboxService:
                         f"inbox-source:{self.identity}:{MOCK_SOURCE_KEY}",
                     )
                 ),
+                company_id=self.company_id,
                 owner_identity=self.identity,
                 source_key=MOCK_SOURCE_KEY,
                 source_type=MOCK_SOURCE_TYPE,
@@ -596,6 +719,7 @@ class InboxService:
                     )
                 event = InboxEventRecord(
                     id=str(uuid.uuid4()),
+                    company_id=self.company_id,
                     owner_identity=self.identity,
                     source_instance_id=source.id,
                     external_event_id=external_event_id,
@@ -752,6 +876,7 @@ class InboxService:
                 batch_id = str(uuid.uuid4())
                 batch = InboxBatchRecord(
                     id=batch_id,
+                    company_id=self.company_id,
                     owner_identity=self.identity,
                     source_instance_id=source.id,
                     priority=event.priority,
@@ -1074,9 +1199,10 @@ class InboxService:
         run_id = str(uuid.uuid4())
         with self.session_factory.begin() as database:
             database.add(
-                InboxRunRecord(
-                    id=run_id,
-                    owner_identity=self.identity,
+            InboxRunRecord(
+                id=run_id,
+                company_id=self.company_id,
+                owner_identity=self.identity,
                     purpose=purpose,
                     batch_id=claimed.batch_id,
                     action_id=None,
@@ -1592,6 +1718,7 @@ class InboxService:
                     }
                 proposal_record = InboxProposalRecord(
                     id=proposal_id,
+                    company_id=self.company_id,
                     owner_identity=self.identity,
                     batch_id=batch.id,
                     proposal_key=proposal.proposal_key,
@@ -1848,6 +1975,7 @@ class InboxService:
     ) -> InboxWorkItemRecord:
         item = InboxWorkItemRecord(
             id=str(uuid.uuid4()),
+            company_id=self.company_id,
             owner_identity=self.identity,
             type=type,
             title=title[:200],
@@ -1983,6 +2111,7 @@ class InboxService:
         database.add(
             InboxTrackingRecord(
                 id=str(uuid.uuid4()),
+                company_id=self.company_id,
                 owner_identity=self.identity,
                 task_id=task.id,
                 source_proposal_id=proposal_id,
@@ -2856,6 +2985,7 @@ class InboxService:
             database.add(
                 InboxActionRecord(
                     id=str(uuid.uuid4()),
+                    company_id=self.company_id,
                     owner_identity=self.identity,
                     proposal_id=item.source_proposal_id,
                     task_id=None,
@@ -3245,6 +3375,7 @@ class InboxService:
             if daily is None:
                 daily = InboxDailyBudgetRecord(
                     id=str(uuid.uuid4()),
+                    company_id=self.company_id,
                     owner_identity=self.identity,
                     usage_date=date_key,
                     advancement_attempts=0,
@@ -3281,6 +3412,7 @@ class InboxService:
                 return None
             action = InboxActionRecord(
                 id=str(uuid.uuid4()),
+                company_id=self.company_id,
                 owner_identity=self.identity,
                 proposal_id=candidate["source_proposal_id"],
                 task_id=candidate["task_id"],
@@ -3335,6 +3467,7 @@ class InboxService:
             database.add(
                 InboxRunRecord(
                     id=run_id,
+                    company_id=self.company_id,
                     owner_identity=self.identity,
                     purpose="inbox_advancement",
                     batch_id=None,

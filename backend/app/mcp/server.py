@@ -30,6 +30,7 @@ from app.mcp.grants import (
     ActiveGrant,
     McpGrantService,
 )
+from app.security.context import principal_context
 from app.tasks.errors import TaskServiceError
 from app.tasks.service import TaskService
 from app.task_drafts.service import DraftServiceError, TaskDraftService
@@ -475,7 +476,11 @@ async def _audited_call(
         )
         raise ToolError("TOOL_NOT_ALLOWED")
     try:
-        result = await operation(grant)
+        with principal_context(
+            user_id=grant.owner_identity,
+            company_id=grant.company_id,
+        ):
+            result = await operation(grant)
     except (
         AgentServiceError,
         TaskServiceError,

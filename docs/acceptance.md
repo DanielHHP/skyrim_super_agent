@@ -1,7 +1,62 @@
 # 验收报告
 
 初次验收：2026-12-07（第 13 节）；2026-12-08 补充统一任务草案；
+2026-12-09 补充第 14 节身份、协作与项目；
 历史记录保留原验收日期
+
+## 第 14 节：身份、协作、项目与安全边界
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `python -m compileall -q app migrations` | 通过 |
+| Alembic 一致性 | `uv run alembic check` | `No new upgrade operations detected.` |
+| 主库迁移 | `uv run alembic upgrade head` | 通过，`0011` |
+| 空库/历史库迁移 | `uv run pytest -q tests/test_migration.py` | 通过；含降级、再升级和 Inbox 历史草案回填 |
+| 后端完整测试 | `uv run pytest -q` | `127 passed, 2 skipped`；跳过项均为需显式开关的 Docker 测试 |
+| Docker Runtime 与项目 Task | `RUN_DOCKER_TESTS=1 uv run pytest -q tests/test_runtime_docker.py tests/test_auth_collaboration_api.py::test_project_task_uses_verified_docker_environment` | 2 passed；项目 Task 实际运行在 `mock:docker` |
+| Runtime 自检 | `uv run python -m app.runtime.demo self-check` | Mock、Codex、Local、Docker 均注册；Docker Engine 和 Mock 镜像可用 |
+| 前端测试 | `npm test` | 22 passed |
+| 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
+| 前端生产依赖审计 | `npm audit --omit=dev --registry=https://registry.npmjs.org` | 生产依赖 0 个已知漏洞；构建期 dev 工具链告警不属于运行镜像依赖 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 后端镜像 | `docker compose build backend` | 通过；使用 AWS Public ECR 基础镜像和阿里云 PyPI |
+| 前端镜像 | `docker compose build frontend` | 通过 |
+
+### 已验证行为
+
+- 登录会话使用随机不透明 Cookie，数据库只保存摘要；会话同时检查绝对期限、
+  闲置期限、账号/公司状态和 `auth_version`；
+- 登录和写请求校验受控 Origin，写请求校验 CSRF；未登录业务请求统一 401，
+  无伪造 `company_id`、`owner_id` 或管理员 Header 的入口；
+- 管理员创建/启停用户并保留至少一名有效管理员；停用后旧会话和后续登录失效；
+- 普通 Agent 必须先由所有者确认共享范围，再由受邀员工接受；未接受前不可见，
+  重复接受不重复建成员，移除后旧邀请重放不恢复访问；
+- 个人 SuperAgent 不可共享；共享 Chat 保存真实用户 actor，CLI Session 绑定
+  该 Session 的 actor、公司与范围版本；
+- 项目负责人只能是创建者拥有的普通 Agent；受邀员工接受前看不到项目；
+- 项目 Task 保存真实 actor、项目、独立工作区和项目上下文快照，执行 Agent
+  必须已加入项目；
+- 另以 `RUN_DOCKER_TESTS=1` 验证项目 Task 使用 `mock:docker` 执行并通过；
+- 项目文件使用受控根、普通文件名和 `O_NOFOLLOW` 打开；拒绝目录逃逸、绝对
+  路径、符号链接和特殊文件；
+- 移除项目成员后拒绝新请求和新 SSE 投递，撤销相关 grant，阻止排队任务领取，
+  并请求停止当前实例内受影响运行；
+- 项目归档拒绝新写入和 Task，恢复由负责人完成；已经运行的任务不被改成取消；
+- 后台 Task Scheduler 为每个领取任务恢复其可信 actor/company 上下文，
+  Automation/Inbox 扫描按账号恢复上下文，不沿用线程池上一身份。
+
+### 未验证或明确未实现
+
+- 未接入 SSO、部门目录同步、企业 OAuth、microVM、gVisor 或分布式撤权总线；
+- 没有验证真实 Codex 模型在协作项目中的出网、MCP 调用和 Docker 组合；
+- Compose 后端默认不挂载宿主 Docker Socket，因此 Compose 内的项目 Task
+  默认没有 Docker 执行能力；不能把本机 Runtime 契约测试说成 Compose 容器
+  内协作隔离已通过；
+- Docker 共享宿主内核，只提供容器资源与挂载边界，不宣称企业级强隔离；
+- 没有真实外部 Inbox 渠道、项目 SuperAgent 自主建 Agent、自动成本预算；
+- 当前仍是单后端进程内的 Task 调度/Watchdog，不支持多机撤权和接管。
 
 ## 第 13 节：Inbox、事件队列与任务 AI 执行
 

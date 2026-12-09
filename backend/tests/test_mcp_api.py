@@ -284,9 +284,13 @@ def test_mcp_missing_auth_denies_guessed_tools_and_hides_other_tasks(client):
     )
     assert spoofed.is_error is True
 
+    company_id = client.get("/api/v1/auth/me").json()["data"]["user"][
+        "company_id"
+    ]
     with service.session_factory.begin() as database:
         other = TaskRecord(
             id="00000000-0000-0000-0000-000000000123",
+            company_id=company_id,
             owner_identity="another-user",
             title="不可见任务",
             goal="隐藏",

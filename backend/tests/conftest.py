@@ -4,6 +4,7 @@ import threading
 import time
 import uuid
 import base64
+import hashlib
 from datetime import datetime, timezone
 
 import pytest
@@ -26,12 +27,42 @@ from app.db.session import get_engine, get_session_factory
 
 # Must be set before the application creates its cached runtime settings.
 os.environ["DB_NAME"] = Settings().test_db_name
+os.environ.setdefault("AUTH_REQUIRE_ORIGIN", "false")
+os.environ.setdefault("AUTH_REQUIRE_CSRF", "false")
+os.environ.setdefault("AUTH_BOOTSTRAP_COMPANY_SLUG", "legacy-company")
+os.environ.setdefault(
+    "AUTH_BOOTSTRAP_COMPANY_NAME", "SuperAgent Test Company"
+)
+os.environ.setdefault("AUTH_BOOTSTRAP_USERNAME", "local-dev-user")
+os.environ.setdefault(
+    "AUTH_BOOTSTRAP_PASSWORD", "local-test-password-14"
+)
+os.environ.setdefault("AGENT_MAX_PER_OWNER", "500")
 os.environ.setdefault(
     "CONNECTOR_CREDENTIAL_KEY",
     base64.urlsafe_b64encode(
         b"connector-test-key-32-bytes-0001"
     ).decode("ascii"),
 )
+TEST_AUTH_PASSWORD = "local-test-password-14"
+TEST_COMPANY_SLUG = "legacy-company"
+
+
+def _login_client(
+    test_client: TestClient,
+    *,
+    identity: str = "local-dev-user",
+    organization: str = TEST_COMPANY_SLUG,
+) -> None:
+    response = test_client.post(
+        "/api/v1/auth/login",
+        json={
+            "organization": organization,
+            "username": identity,
+            "password": TEST_AUTH_PASSWORD,
+        },
+    )
+    assert response.status_code == 200, response.text
 
 
 def reset_caches() -> None:
@@ -72,11 +103,24 @@ def client(monkeypatch):
     monkeypatch.setenv("CONNECTOR_ALLOW_LOOPBACK_HTTP", "true")
     monkeypatch.setenv("CONNECTOR_TEST_ALLOWED_HOSTS", "127.0.0.1")
     monkeypatch.setenv("INBOX_SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("AUTH_REQUIRE_ORIGIN", "false")
+    monkeypatch.setenv("AUTH_REQUIRE_CSRF", "false")
+    monkeypatch.setenv(
+        "AUTH_BOOTSTRAP_COMPANY_SLUG", TEST_COMPANY_SLUG
+    )
+    monkeypatch.setenv(
+        "AUTH_BOOTSTRAP_COMPANY_NAME", "SuperAgent Test Company"
+    )
+    monkeypatch.setenv("AUTH_BOOTSTRAP_USERNAME", "local-dev-user")
+    monkeypatch.setenv(
+        "AUTH_BOOTSTRAP_PASSWORD", TEST_AUTH_PASSWORD
+    )
     reset_caches()
     with TestClient(
         create_app(),
         raise_server_exceptions=False,
     ) as test_client:
+        _login_client(test_client)
         server = uvicorn.Server(
             uvicorn.Config(
                 _ForwardMCP(test_client.app.state.mcp_http_app),
@@ -161,13 +205,36 @@ def external_mcp_server():
 def automation_client(monkeypatch):
     from app.main import create_app
 
+    identity = f"automation-test-{uuid.uuid4()}"
+    company_slug = f"automation-company-{uuid.uuid4().hex[:10]}"
     monkeypatch.setenv("AUTOMATION_SCHEDULER_ENABLED", "false")
-    monkeypatch.setenv("TASK_IDENTITY", f"automation-test-{uuid.uuid4()}")
+    monkeypatch.setenv("TASK_IDENTITY", identity)
+    monkeypatch.setenv("CHAT_IDENTITY", identity)
+    monkeypatch.setenv("CONNECTOR_IDENTITY", identity)
+    monkeypatch.setenv("CONNECTOR_ADMIN_IDENTITY", identity)
+    monkeypatch.setenv("INBOX_IDENTITY", identity)
+    monkeypatch.setenv("AUTH_REQUIRE_ORIGIN", "false")
+    monkeypatch.setenv("AUTH_REQUIRE_CSRF", "false")
+    monkeypatch.setenv(
+        "AUTH_BOOTSTRAP_COMPANY_SLUG", company_slug
+    )
+    monkeypatch.setenv(
+        "AUTH_BOOTSTRAP_COMPANY_NAME", "SuperAgent Test Company"
+    )
+    monkeypatch.setenv("AUTH_BOOTSTRAP_USERNAME", identity)
+    monkeypatch.setenv(
+        "AUTH_BOOTSTRAP_PASSWORD", TEST_AUTH_PASSWORD
+    )
     reset_caches()
     with TestClient(
         create_app(),
         raise_server_exceptions=False,
     ) as test_client:
+        _login_client(
+            test_client,
+            identity=identity,
+            organization=company_slug,
+        )
         service = test_client.app.state.automation_service
         identity = service.identity
         service.clock = lambda: datetime(

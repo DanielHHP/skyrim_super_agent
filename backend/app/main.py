@@ -9,6 +9,7 @@ from app.api.errors import register_error_handlers
 from app.api.router import api_router
 from app.automation.service import AutomationService
 from app.chat.service import ChatService
+from app.collaboration.service import CollaborationService
 from app.connectors.service import ConnectorService
 from app.core.config import get_settings
 from app.core.logging import setup_logging
@@ -22,6 +23,7 @@ from app.mcp.server import (
     create_mcp_server,
 )
 from app.runtime.manager import RuntimeManager
+from app.security.service import AuthService
 from app.skills.service import SkillService
 from app.tasks.service import TaskService
 
@@ -32,6 +34,15 @@ mcp_log = logging.getLogger("superagent.mcp")
 async def lifespan(app: FastAPI):
     settings = get_settings()
     runtime = RuntimeManager.from_settings(settings)
+    try:
+        await asyncio.to_thread(
+            app.state.auth_service.bootstrap_from_settings
+        )
+    except Exception as exc:
+        mcp_log.warning(
+            "controlled administrator bootstrap deferred",
+            extra={"error_type": type(exc).__name__},
+        )
     mcp_platform: McpPlatform = app.state.mcp_platform
     connector_service = ConnectorService(
         settings=settings,
@@ -85,6 +96,15 @@ async def lifespan(app: FastAPI):
         agent_service=agent_service,
         task_drafts=task_draft_service,
     )
+    collaboration_service = CollaborationService(
+        settings=settings,
+        session_factory=get_session_factory(),
+        agents=agent_service,
+        tasks=task_service,
+        workspace_root=runtime.config.allowed_workspace_roots[0],
+        mcp_grants=mcp_platform.grants,
+        chat_service=chat_service,
+    )
     app.state.runtime_manager = runtime
     app.state.chat_service = chat_service
     app.state.task_service = task_service
@@ -94,6 +114,7 @@ async def lifespan(app: FastAPI):
     app.state.agent_service = agent_service
     app.state.task_draft_service = task_draft_service
     app.state.inbox_service = inbox_service
+    app.state.collaboration_service = collaboration_service
     try:
         await agent_service.ensure_super_agent()
     except Exception as exc:
@@ -131,6 +152,10 @@ def create_app() -> FastAPI:
     mcp_http_app, mcp_session_manager = configure_mcp_http(
         mcp_server, settings
     )
+    auth_service = AuthService(
+        settings=settings,
+        session_factory=session_factory,
+    )
 
     app = FastAPI(
         title="SuperAgent API",
@@ -145,6 +170,7 @@ def create_app() -> FastAPI:
     app.state.mcp_server = mcp_server
     app.state.mcp_session_manager = mcp_session_manager
     app.state.mcp_http_app = mcp_http_app
+    app.state.auth_service = auth_service
     app.mount("/mcp", mcp_http_app)
     app.add_middleware(RequestContextMiddleware)
     return app

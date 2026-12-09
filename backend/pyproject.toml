@@ -5,6 +5,7 @@ description = "SuperAgent Python control-plane backend"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "alembic>=1.14,<2",
+  "bcrypt>=4.2,<5",
   "cryptography>=44,<47",
   "fastapi>=0.115,<1",
   "mcp==2.3.0",

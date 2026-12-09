@@ -184,6 +184,7 @@ class AgentDraftService:
             )
             draft = AgentDraftRecord(
                 id=str(uuid.uuid4()),
+                company_id=grant.company_id,
                 draft_type="agent",
                 owner_identity=grant.owner_identity,
                 initiator_agent_id=grant.agent_id,

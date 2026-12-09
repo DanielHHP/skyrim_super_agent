@@ -30,8 +30,33 @@ function jsonResponse(data: unknown, status = 200) {
   } as Response;
 }
 
+function identityResponse() {
+  return jsonResponse({
+    user: {
+      user_id: "local-dev-user",
+      company_id: "company-1",
+      username: "local-dev-user",
+      display_name: "本地管理员",
+      company_role: "admin",
+      status: "active",
+      version: 1,
+    },
+    company: {
+      company_id: "company-1",
+      slug: "legacy-company",
+      name: "测试公司",
+      status: "active",
+    },
+    csrf_token: "test-csrf",
+    session_expires_at: "2026-12-09T08:00:00Z",
+  });
+}
+
 function defaultFetch(input: RequestInfo | URL): Promise<Response> {
   const path = String(input);
+  if (path.endsWith("/auth/me")) {
+    return Promise.resolve(identityResponse());
+  }
   if (path.includes("/health/ready")) {
     return Promise.resolve(readyResponse(true));
   }
@@ -49,6 +74,23 @@ function defaultFetch(input: RequestInfo | URL): Promise<Response> {
   }
   if (path.endsWith("/connectors")) {
     return Promise.resolve(jsonResponse({ connectors: [] }));
+  }
+  if (path.endsWith("/admin/users")) {
+    return Promise.resolve(
+      jsonResponse({
+        users: [
+          {
+            user_id: "local-dev-user",
+            company_id: "company-1",
+            username: "local-dev-user",
+            display_name: "本地管理员",
+            company_role: "admin",
+            status: "active",
+            version: 1,
+          },
+        ],
+      }),
+    );
   }
   if (path.includes("/inbox/work-items")) {
     return Promise.resolve(jsonResponse({ work_items: [] }));
@@ -118,13 +160,10 @@ describe("application shell", () => {
     expect(screen.getByText("暂无工作成果")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "管理" }));
-    expect(screen.getByRole("heading", { name: "管理" })).toBeVisible();
-    for (const title of ["用户", "模型", "用量"]) {
-      expect(
-        screen.getByRole("heading", { name: title }),
-      ).toBeVisible();
-    }
-    expect(screen.getByText("尚未登录")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "用户管理" }),
+    ).toBeVisible();
+    expect(await screen.findByText("本地管理员")).toBeVisible();
 
     fireEvent.click(
       screen.getByRole("button", { name: "工作台" }),
@@ -140,6 +179,9 @@ describe("application shell", () => {
     let readyCalls = 0;
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = String(input);
+      if (path.endsWith("/auth/me")) {
+        return Promise.resolve(identityResponse());
+      }
       if (path.includes("/health/ready")) {
         readyCalls += 1;
         return Promise.resolve(readyResponse(readyCalls > 1));
@@ -199,6 +241,9 @@ describe("application shell", () => {
   it("creates a real session and enables message input", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      if (path.endsWith("/auth/me")) {
+        return Promise.resolve(identityResponse());
+      }
       if (path.includes("/health/ready")) {
         return Promise.resolve(readyResponse(true));
       }
@@ -322,6 +367,9 @@ describe("application shell", () => {
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
+        if (path.endsWith("/auth/me")) {
+          return Promise.resolve(identityResponse());
+        }
         if (path.includes("/health/ready")) {
           return Promise.resolve(readyResponse(true));
         }
@@ -416,6 +464,9 @@ describe("application shell", () => {
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
+        if (path.endsWith("/auth/me")) {
+          return Promise.resolve(identityResponse());
+        }
         if (path.includes("/health/ready")) {
           return Promise.resolve(readyResponse(true));
         }
@@ -511,6 +562,9 @@ describe("application shell", () => {
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
+        if (path.endsWith("/auth/me")) {
+          return Promise.resolve(identityResponse());
+        }
         if (path.includes("/health/ready")) {
           return Promise.resolve(readyResponse(true));
         }

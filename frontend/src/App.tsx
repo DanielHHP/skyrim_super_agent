@@ -3,15 +3,27 @@ import { useEffect, useState, type ReactNode } from "react";
 import AutomationsPage from "./AutomationsPage";
 import AgentsPage from "./AgentsPage";
 import ChatWorkbench from "./ChatWorkbench";
+import CollaborationPage from "./CollaborationPage";
 import ConnectorsPage from "./ConnectorsPage";
 import InboxPage from "./InboxPage";
+import LoginPage from "./LoginPage";
+import ProjectsPage from "./ProjectsPage";
 import SkillsPage from "./SkillsPage";
 import TasksPage from "./TasksPage";
+import UsersPage from "./UsersPage";
+import {
+  ApiError,
+  getCurrentIdentity,
+  logout,
+  type CurrentIdentity,
+} from "./api";
 
 type View =
   | "workbench"
   | "inbox"
   | "agents"
+  | "collaboration"
+  | "projects"
   | "tasks"
   | "automations"
   | "skills"
@@ -23,6 +35,8 @@ const NAVIGATION: Array<{ id: View; label: string }> = [
   { id: "workbench", label: "工作台" },
   { id: "inbox", label: "收件箱" },
   { id: "agents", label: "Agent" },
+  { id: "collaboration", label: "协作" },
+  { id: "projects", label: "项目" },
   { id: "tasks", label: "任务" },
   { id: "automations", label: "Automation" },
   { id: "skills", label: "Skill" },
@@ -113,7 +127,10 @@ const ADMIN_ITEMS = [
   },
 ];
 
-function AdminPage() {
+function AdminPage({ identity }: { identity: CurrentIdentity }) {
+  if (identity.user.company_role === "admin") {
+    return <UsersPage />;
+  }
   return (
     <div className="page-shell">
       <header className="page-heading">
@@ -122,11 +139,11 @@ function AdminPage() {
           <h1>管理</h1>
           <p>面向企业管理员的基础配置与使用概览。</p>
         </div>
-        <span className="local-chip">尚未登录</span>
+        <span className="local-chip">普通员工</span>
       </header>
 
       <div className="admin-notice">
-        <strong>当前没有账号与授权能力</strong>
+        <strong>需要公司管理员权限</strong>
         <span>
           以下入口仅说明后续职责，不会读取或展示任何企业数据。
         </span>
@@ -153,6 +170,45 @@ export default function App() {
   const [activeAgentId, setActiveAgentId] = useState<string | null>(
     agentFromHash,
   );
+  const [identity, setIdentity] = useState<CurrentIdentity | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    getCurrentIdentity()
+      .then((current) => {
+        if (active) setIdentity(current);
+      })
+      .catch((caught) => {
+        if (
+          !(caught instanceof ApiError) ||
+          caught.status !== 401
+        ) {
+          // A database outage is still shown by ServiceStatus after login.
+        }
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const unauthorized = () => {
+      setIdentity(null);
+      setActiveAgentId(null);
+      setView("workbench");
+    };
+    window.addEventListener("superagent:unauthorized", unauthorized);
+    return () => {
+      window.removeEventListener(
+        "superagent:unauthorized",
+        unauthorized,
+      );
+    };
+  }, []);
 
   useEffect(() => {
     const syncView = () => {
@@ -171,6 +227,33 @@ export default function App() {
     setView(nextView);
     window.history.replaceState(null, "", `#/${nextView}`);
   };
+
+  const signOut = async () => {
+    try {
+      await logout();
+    } finally {
+      setIdentity(null);
+      setView("workbench");
+      setActiveAgentId(null);
+      window.history.replaceState(null, "", "#/workbench");
+    }
+  };
+
+  if (authChecking) {
+    return (
+      <main className="login-page">
+        <section className="login-card">
+          <span className="eyebrow">SUPERAGENT</span>
+          <h1>正在确认身份…</h1>
+          <p>只显示服务端会话能够确认的企业工作空间。</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (!identity) {
+    return <LoginPage onAuthenticated={setIdentity} />;
+  }
 
   return (
     <div className="app">
@@ -213,14 +296,24 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="account-chip" aria-label="当前状态">
+        <div className="account-chip" aria-label="当前账号">
           <span className="account-chip__avatar" aria-hidden="true">
-            SA
+            {identity.user.display_name.slice(0, 2).toUpperCase()}
           </span>
           <span>
-            <strong>本地演示</strong>
-            <small>未登录</small>
+            <strong>{identity.user.display_name}</strong>
+            <small>
+              {identity.company.name} ·{" "}
+              {identity.user.company_role === "admin" ? "管理员" : "员工"}
+            </small>
           </span>
+          <button
+            className="button button--ghost button--small"
+            type="button"
+            onClick={() => void signOut()}
+          >
+            退出
+          </button>
         </div>
       </header>
 
@@ -240,12 +333,21 @@ export default function App() {
             }}
           />
         )}
+        {view === "collaboration" && <CollaborationPage />}
+        {view === "projects" && (
+          <ProjectsPage
+            onOpenTask={() => {
+              setView("tasks");
+              window.history.replaceState(null, "", "#/tasks");
+            }}
+          />
+        )}
         {view === "tasks" && <TasksPage />}
         {view === "automations" && <AutomationsPage />}
         {view === "skills" && <SkillsPage />}
         {view === "connectors" && <ConnectorsPage />}
         {view === "results" && <ResultsPage />}
-        {view === "admin" && <AdminPage />}
+        {view === "admin" && <AdminPage identity={identity} />}
       </div>
     </div>
   );

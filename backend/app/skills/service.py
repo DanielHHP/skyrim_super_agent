@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.core.config import Settings
 from app.db.models import SkillRecord
+from app.security.context import current_actor, current_company
 from app.skills.errors import SkillServiceError
 
 
@@ -31,9 +32,17 @@ class SkillService:
     def __init__(self, *, settings: Settings, session_factory: Any) -> None:
         self.settings = settings
         self.session_factory = session_factory
-        self.identity = settings.chat_identity.strip()
-        if not self.identity:
+        self.default_identity = settings.chat_identity.strip()
+        if not self.default_identity:
             raise ValueError("skill identity must not be empty")
+
+    @property
+    def identity(self) -> str:
+        return current_actor(self.default_identity)
+
+    @property
+    def company_id(self) -> str | None:
+        return current_company()
 
     async def create(
         self, *, name: str, description: str, content: str
@@ -109,6 +118,7 @@ class SkillService:
         now = _utc_naive()
         record = SkillRecord(
             id=str(uuid.uuid4()),
+            company_id=self.company_id,
             owner_identity=self.identity,
             name=name,
             description=description,

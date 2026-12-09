@@ -14,6 +14,23 @@ type ReadyEnvelope = {
   };
 };
 
+let csrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
+function requestHeaders(init: RequestInit): HeadersInit {
+  const method = (init.method || "GET").toUpperCase();
+  return {
+    "Content-Type": "application/json",
+    ...(method !== "GET" && method !== "HEAD" && csrfToken
+      ? { "X-CSRF-Token": csrfToken }
+      : {}),
+    ...init.headers,
+  };
+}
+
 // Relative path only: Vite proxies it in development and Nginx forwards it
 // in Compose, so the backend always receives /api/v1/....
 export async function fetchReady(
@@ -86,6 +103,9 @@ export type AgentConnectorBinding = {
 
 export type Agent = {
   agent_id: string;
+  owner_id?: string;
+  access_role?: "owner" | "member" | "project";
+  can_manage?: boolean;
   kind: AgentKind;
   name: string;
   role_description: string;
@@ -143,6 +163,7 @@ export type ChatMessage = {
   message_id: string;
   run_id: string;
   role: "user" | "assistant";
+  sender_id?: string | null;
   content: string;
   status: string | null;
   truncated: boolean;
@@ -258,10 +279,7 @@ async function jsonRequest<T>(
 ): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...init.headers,
-    },
+    headers: requestHeaders(init),
   });
   if (!response.ok) {
     let body: Partial<Envelope<unknown>> | null = null;
@@ -269,6 +287,13 @@ async function jsonRequest<T>(
       body = (await response.json()) as Partial<Envelope<unknown>>;
     } catch {
       // The status code remains useful when a proxy returns non-JSON.
+    }
+    if (
+      response.status === 401 &&
+      !path.endsWith("/auth/login") &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new Event("superagent:unauthorized"));
     }
     throw new ApiError(
       body?.message || `请求失败（HTTP ${response.status}）`,
@@ -316,7 +341,7 @@ export async function sendChatMessage(
     `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: requestHeaders({ method: "POST" }),
       body: JSON.stringify({ content }),
       signal,
     },
@@ -403,7 +428,7 @@ export async function continueAgentDraft(
     )}/agent-drafts/${encodeURIComponent(draftId)}/continue`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: requestHeaders({ method: "POST" }),
       body: "{}",
       signal,
     },
@@ -459,7 +484,7 @@ export async function continueTaskDraft(
     )}/task-drafts/${encodeURIComponent(draftId)}/continue`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: requestHeaders({ method: "POST" }),
       body: "{}",
       signal,
     },
@@ -627,6 +652,9 @@ export type ReviewStatus =
 
 export type TaskSummary = {
   task_id: string;
+  company_id?: string | null;
+  actor_identity?: string;
+  project_id?: string | null;
   title: string;
   status: TaskStatus;
   stop_requested: boolean;
@@ -1427,5 +1455,421 @@ export async function deleteConnector(
   return jsonRequest(
     `/api/v1/connectors/${encodeURIComponent(connectorId)}`,
     { method: "DELETE" },
+  );
+}
+
+export type CurrentUser = {
+  user_id: string;
+  company_id?: string;
+  username: string;
+  display_name: string;
+  company_role: "admin" | "member";
+  status?: "active" | "disabled";
+  version?: number;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CurrentIdentity = {
+  user: CurrentUser;
+  company: {
+    company_id: string;
+    slug: string;
+    name: string;
+    status?: string;
+  };
+  csrf_token: string;
+  session_expires_at: string | null;
+};
+
+export async function login(input: {
+  organization: string;
+  username: string;
+  password: string;
+}): Promise<CurrentIdentity> {
+  const identity = await jsonRequest<CurrentIdentity>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  setCsrfToken(identity.csrf_token);
+  return identity;
+}
+
+export async function getCurrentIdentity(): Promise<CurrentIdentity> {
+  const identity = await jsonRequest<CurrentIdentity>("/api/v1/auth/me");
+  setCsrfToken(identity.csrf_token);
+  return identity;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await jsonRequest("/api/v1/auth/logout", {
+      method: "POST",
+      body: "{}",
+    });
+  } finally {
+    setCsrfToken(null);
+  }
+}
+
+export async function listAdminUsers(): Promise<CurrentUser[]> {
+  const data = await jsonRequest<{ users: CurrentUser[] }>(
+    "/api/v1/admin/users",
+  );
+  return data.users;
+}
+
+export async function createAdminUser(input: {
+  username: string;
+  display_name: string;
+  password: string;
+  company_role: "admin" | "member";
+}): Promise<CurrentUser> {
+  return jsonRequest("/api/v1/admin/users", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateAdminUser(
+  userId: string,
+  input: {
+    expected_version: number;
+    display_name?: string;
+    company_role?: "admin" | "member";
+    status?: "active" | "disabled";
+    password?: string;
+  },
+): Promise<CurrentUser> {
+  return jsonRequest(
+    `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+    { method: "PATCH", body: JSON.stringify(input) },
+  );
+}
+
+export type DirectoryUser = {
+  user_id: string;
+  username: string;
+  display_name: string;
+};
+
+export async function listDirectoryUsers(): Promise<DirectoryUser[]> {
+  const data = await jsonRequest<{ users: DirectoryUser[] }>(
+    "/api/v1/directory/users",
+  );
+  return data.users;
+}
+
+export type AgentInvite = {
+  invite_id: string;
+  agent_id: string;
+  agent_name?: string;
+  owner_id: string;
+  owner_name?: string;
+  invitee_id: string;
+  invitee_name: string;
+  scope: Record<string, boolean>;
+  scope_revision: number;
+  status:
+    | "pending_owner_confirmation"
+    | "pending_invitee"
+    | "accepted"
+    | "declined"
+    | "cancelled"
+    | "expired";
+  expires_at: string;
+  owner_confirmed_at: string | null;
+  accepted_at: string | null;
+  member_active?: boolean;
+  version: number;
+  created_at: string;
+};
+
+export async function listMyAgentInvites(): Promise<AgentInvite[]> {
+  const data = await jsonRequest<{ invites: AgentInvite[] }>(
+    "/api/v1/agent-invites/mine",
+  );
+  return data.invites;
+}
+
+export async function listAgentInvites(
+  agentId: string,
+): Promise<AgentInvite[]> {
+  const data = await jsonRequest<{ invites: AgentInvite[] }>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/invites`,
+  );
+  return data.invites;
+}
+
+export async function createAgentInvite(
+  agentId: string,
+  inviteeId: string,
+  scope: Record<string, boolean>,
+): Promise<AgentInvite> {
+  return jsonRequest(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/invites`,
+    {
+      method: "POST",
+      body: JSON.stringify({ invitee_id: inviteeId, scope }),
+    },
+  );
+}
+
+export async function agentInviteAction(
+  inviteId: string,
+  action: "confirm" | "accept" | "decline" | "cancel",
+): Promise<AgentInvite> {
+  return jsonRequest(
+    `/api/v1/agent-invites/${encodeURIComponent(inviteId)}/${action}`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export type Project = {
+  project_id: string;
+  company_id: string;
+  owner_id: string;
+  name: string;
+  description: string;
+  status: "creating" | "active" | "archived";
+  lead_agent_id: string;
+  agent_ids: string[];
+  member_count: number;
+  task_count: number;
+  version: number;
+  access_role: "owner" | "member" | null;
+  can_manage: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProjectBrief = {
+  project_id: string;
+  goal: string;
+  background: string;
+  conventions: string;
+  terminology: string;
+  version: number;
+  updated_by: string | null;
+  updated_at: string | null;
+};
+
+export type ProjectMember = {
+  user_id: string;
+  display_name: string;
+  username: string;
+  role: "owner" | "member";
+  version: number;
+  created_at: string;
+};
+
+export type ProjectInvite = {
+  invite_id: string;
+  project_id: string;
+  project_name: string;
+  inviter_id: string;
+  inviter_name?: string;
+  invitee_id: string;
+  invitee_name: string;
+  scope: Record<string, boolean>;
+  scope_revision: number;
+  status: "pending" | "accepted" | "declined" | "cancelled" | "expired";
+  expires_at: string;
+  version: number;
+  created_at: string;
+};
+
+export async function listProjects(): Promise<Project[]> {
+  const data = await jsonRequest<{ projects: Project[] }>(
+    "/api/v1/projects",
+  );
+  return data.projects;
+}
+
+export async function createProject(input: {
+  name: string;
+  description: string;
+  lead_agent_id: string;
+}): Promise<Project> {
+  return jsonRequest("/api/v1/projects", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getProject(projectId: string): Promise<Project> {
+  return jsonRequest(`/api/v1/projects/${encodeURIComponent(projectId)}`);
+}
+
+export async function updateProject(
+  projectId: string,
+  input: {
+    expected_version: number;
+    name?: string;
+    description?: string;
+  },
+): Promise<Project> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}`,
+    { method: "PATCH", body: JSON.stringify(input) },
+  );
+}
+
+export async function listProjectMembers(
+  projectId: string,
+): Promise<ProjectMember[]> {
+  const data = await jsonRequest<{ members: ProjectMember[] }>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/members`,
+  );
+  return data.members;
+}
+
+export async function createProjectInvite(
+  projectId: string,
+  inviteeId: string,
+  scope: Record<string, boolean>,
+): Promise<ProjectInvite> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/invites`,
+    {
+      method: "POST",
+      body: JSON.stringify({ invitee_id: inviteeId, scope }),
+    },
+  );
+}
+
+export async function listMyProjectInvites(): Promise<ProjectInvite[]> {
+  const data = await jsonRequest<{ invites: ProjectInvite[] }>(
+    "/api/v1/project-invites/mine",
+  );
+  return data.invites;
+}
+
+export async function projectInviteAction(
+  inviteId: string,
+  action: "accept" | "decline" | "cancel",
+): Promise<ProjectInvite> {
+  return jsonRequest(
+    `/api/v1/project-invites/${encodeURIComponent(inviteId)}/${action}`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function removeProjectMember(
+  projectId: string,
+  userId: string,
+): Promise<void> {
+  await jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function addProjectAgent(
+  projectId: string,
+  agentId: string,
+): Promise<{ project_id: string; agent_id: string; added: boolean }> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export async function removeProjectAgent(
+  projectId: string,
+  agentId: string,
+): Promise<void> {
+  await jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function getProjectBrief(
+  projectId: string,
+): Promise<ProjectBrief> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/brief`,
+  );
+}
+
+export async function updateProjectBrief(
+  projectId: string,
+  input: {
+    goal: string;
+    background: string;
+    conventions: string;
+    terminology: string;
+    expected_version?: number | null;
+  },
+): Promise<ProjectBrief> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/brief`,
+    { method: "PATCH", body: JSON.stringify(input) },
+  );
+}
+
+export async function listProjectTasks(
+  projectId: string,
+): Promise<TaskSummary[]> {
+  const data = await jsonRequest<{ tasks: TaskSummary[] }>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/tasks`,
+  );
+  return data.tasks;
+}
+
+export async function createProjectTask(
+  projectId: string,
+  input: {
+    title?: string;
+    goal: string;
+    acceptance_criteria?: string;
+    input_template_id?: string | null;
+    assignee_agent_id?: string | null;
+  },
+): Promise<{ task_id: string; status: string; project_id: string }> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/tasks`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
+}
+
+export async function setProjectArchived(
+  projectId: string,
+  archived: boolean,
+): Promise<Project> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/${
+      archived ? "archive" : "reopen"
+    }`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+export type ProjectFile = {
+  file_id: string;
+  name: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string;
+  mounted_at: string;
+};
+
+export async function listProjectFiles(
+  projectId: string,
+): Promise<ProjectFile[]> {
+  const data = await jsonRequest<{ files: ProjectFile[] }>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/files`,
+  );
+  return data.files;
+}
+
+export async function addProjectFile(
+  projectId: string,
+  input: { name: string; content: string; media_type: string },
+): Promise<ProjectFile> {
+  return jsonRequest(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/files`,
+    { method: "POST", body: JSON.stringify(input) },
   );
 }

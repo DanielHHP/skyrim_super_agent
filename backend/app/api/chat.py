@@ -50,6 +50,19 @@ def _sse_response(
                     continue
                 if event is None:
                     return
+                token = getattr(request.state, "auth_token", None)
+                if token:
+                    principal = await asyncio.to_thread(
+                        request.app.state.auth_service.validate_session,
+                        token,
+                        touch=False,
+                    )
+                    if principal is None:
+                        return
+                if not await request.app.state.chat_service.session_access_available(
+                    event.session_id
+                ):
+                    return
                 yield event.to_sse()
         except asyncio.CancelledError:
             # Losing this display subscriber must never cancel the Chat

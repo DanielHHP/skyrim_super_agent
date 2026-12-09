@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -508,8 +509,13 @@ class MockAgentAdapter(AgentAdapter):
                 if environment == "local"
                 else "/app"
             ),
-            "SUPERAGENT_USER_GOAL": request.goal,
         }
+        if environment == "local":
+            env["SUPERAGENT_USER_GOAL"] = request.goal
+        else:
+            env["SUPERAGENT_USER_GOAL_B64"] = base64.b64encode(
+                request.goal.encode("utf-8")
+            ).decode("ascii")
         if request.mcp_server_url and request.mcp_token:
             env.update(
                 {

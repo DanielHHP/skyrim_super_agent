@@ -28,6 +28,11 @@ from app.db.models import (
     ConnectorToolInvocationRecord,
 )
 from app.runtime.models import ExternalMcpServerConfig
+from app.security.context import (
+    current_actor,
+    current_company,
+    current_principal,
+)
 
 BUILTIN_CONNECTOR_ID = "superagent"
 AUTH_METHODS = {"none", "personal_token"}
@@ -98,7 +103,7 @@ class ConnectorService:
     ) -> None:
         self.settings = settings
         self.session_factory = session_factory
-        self.identity = settings.connector_identity.strip()
+        self.default_identity = settings.connector_identity.strip()
         self.admin_identity = settings.connector_admin_identity.strip()
         self.chat_allowlist = _csv(settings.connector_chat_allowlist)
         self.chat_required = _csv(settings.connector_chat_required)
@@ -154,14 +159,29 @@ class ConnectorService:
             ),
             max_schema_bytes=settings.connector_max_schema_bytes,
         )
-        if not self.identity or not self.admin_identity:
+        if not self.default_identity or not self.admin_identity:
             raise ValueError(
                 "connector identity and administrator identity must not be empty"
             )
 
+    @property
+    def identity(self) -> str:
+        return current_actor(self.default_identity)
+
+    @property
+    def company_id(self) -> str | None:
+        return current_company()
+
     def require_admin(self, actor: str | None = None) -> str:
         current = (actor or self.identity).strip()
-        if current != self.admin_identity:
+        principal = current_principal()
+        allowed = (
+            principal is not None
+            and principal.company_role == "admin"
+        ) or (
+            principal is None and current == self.admin_identity
+        )
+        if not allowed:
             raise ConnectorServiceError(
                 403,
                 "CONNECTOR_ADMIN_REQUIRED",
@@ -621,6 +641,7 @@ class ConnectorService:
             database.add(
                 ConnectorRecord(
                     id=connector_id,
+                    company_id=self.company_id,
                     name=config["name"],
                     description=config["description"],
                     protocol="streamable_http",

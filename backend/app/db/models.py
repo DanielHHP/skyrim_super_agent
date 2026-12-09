@@ -41,6 +41,128 @@ class SystemMetadata(Base):
     )
 
 
+class CompanyRecord(Base):
+    __tablename__ = "companies"
+    __table_args__ = (
+        UniqueConstraint("slug", name="uq_companies_slug"),
+        CheckConstraint(
+            "status IN ('active', 'disabled')",
+            name="ck_companies_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class UserRecord(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "username_normalized",
+            name="uq_users_company_username",
+        ),
+        CheckConstraint(
+            "company_role IN ('admin', 'member')",
+            name="ck_users_company_role",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'disabled')",
+            name="ck_users_status",
+        ),
+        CheckConstraint("auth_version > 0", name="ck_users_auth_version"),
+        Index("ix_users_company_status", "company_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    username_normalized: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    display_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    company_role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="member"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active"
+    )
+    auth_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class AuthSessionRecord(Base):
+    __tablename__ = "auth_sessions"
+    __table_args__ = (
+        UniqueConstraint(
+            "token_digest", name="uq_auth_sessions_token_digest"
+        ),
+        Index(
+            "ix_auth_sessions_user_expiry",
+            "user_id",
+            "expires_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    token_digest: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    auth_version: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    last_activity_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+
+
 class AgentRecord(Base):
     __tablename__ = "agents"
     __table_args__ = (
@@ -74,6 +196,11 @@ class AgentRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -202,6 +329,11 @@ class AgentDraftRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     draft_type: Mapped[str] = mapped_column(
         String(16), nullable=False, default="agent"
     )
@@ -303,11 +435,28 @@ class ChatSessionRecord(Base):
             "owner_identity",
             "updated_at",
         ),
+        Index(
+            "ix_chat_sessions_company_owner",
+            "company_id",
+            "owner_identity",
+            "updated_at",
+        ),
         Index("ix_chat_sessions_current_run", "current_run_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     owner_identity: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     agent_id: Mapped[str] = mapped_column(
         String(128),
         ForeignKey("agents.id", ondelete="RESTRICT"),
@@ -357,6 +506,9 @@ class ChatMessageRecord(Base):
     )
     run_id: Mapped[str] = mapped_column(String(36), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_identity: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
     content: Mapped[str] = mapped_column(
         ChatContent, nullable=False, default=""
     )
@@ -448,6 +600,21 @@ class ChatCliSessionRecord(Base):
         ForeignKey("chat_sessions.id", ondelete="CASCADE"),
         nullable=False,
     )
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    actor_identity: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    scope_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    auth_digest: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    context_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="resume"
+    )
     cli_type: Mapped[str] = mapped_column(String(64), nullable=False)
     cli_session_id: Mapped[str | None] = mapped_column(
         String(255), nullable=True
@@ -532,11 +699,37 @@ class TaskRecord(Base):
             "id",
         ),
         Index("ix_tasks_parent", "parent_task_id"),
+        Index(
+            "ix_tasks_company_actor",
+            "company_id",
+            "actor_identity",
+            "created_at",
+        ),
+        Index(
+            "ix_tasks_project_created",
+            "company_id",
+            "project_id",
+            "created_at",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
+    )
+    actor_identity: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    workspace_ref: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     goal: Mapped[str] = mapped_column(ChatContent, nullable=False)
@@ -894,6 +1087,9 @@ class InboxSourceRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -948,6 +1144,9 @@ class InboxBatchRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1042,6 +1241,9 @@ class InboxEventRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1177,6 +1379,9 @@ class InboxProposalRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1262,6 +1467,9 @@ class InboxActionRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1351,6 +1559,9 @@ class InboxWorkItemRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1425,6 +1636,9 @@ class InboxRunRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1554,6 +1768,9 @@ class InboxTrackingRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1603,6 +1820,9 @@ class InboxDailyBudgetRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1641,6 +1861,11 @@ class AutomationRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -1776,6 +2001,11 @@ class TaskDraftRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     source_kind: Mapped[str] = mapped_column(
         String(16), nullable=False, default="chat"
     )
@@ -1872,6 +2102,11 @@ class McpGrantRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     token_digest: Mapped[str] = mapped_column(
         String(64), nullable=False
     )
@@ -1922,6 +2157,9 @@ class McpAuditRecord(Base):
 
     id: Mapped[int] = mapped_column(
         BigInteger, primary_key=True, autoincrement=True
+    )
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
     )
     grant_id: Mapped[str | None] = mapped_column(
         String(36),
@@ -1975,6 +2213,11 @@ class ConnectorRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(
         String(1000), nullable=False, default=""
@@ -2182,6 +2425,11 @@ class SkillRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     owner_identity: Mapped[str] = mapped_column(
         String(128), nullable=False
     )
@@ -2206,4 +2454,576 @@ class SkillRecord(Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class AgentMemberRecord(Base):
+    __tablename__ = "agent_members"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "agent_id",
+            "user_id",
+            name="uq_agent_members_scope",
+        ),
+        Index(
+            "ix_agent_members_user_active",
+            "company_id",
+            "user_id",
+            "active",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    added_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    scope: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class AgentInviteRecord(Base):
+    __tablename__ = "agent_invites"
+    __table_args__ = (
+        UniqueConstraint(
+            "open_key", name="uq_agent_invites_open_scope"
+        ),
+        Index(
+            "ix_agent_invites_agent_status",
+            "company_id",
+            "agent_id",
+            "status",
+        ),
+        Index(
+            "ix_agent_invites_invitee_status",
+            "company_id",
+            "invitee_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    invitee_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    scope: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    scope_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    owner_confirmed_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    declined_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    open_key: Mapped[str | None] = mapped_column(
+        String(300), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectRecord(Base):
+    __tablename__ = "projects"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('creating', 'active', 'archived')",
+            name="ck_projects_status",
+        ),
+        Index(
+            "ix_projects_company_owner_status",
+            "company_id",
+            "owner_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="active"
+    )
+    lead_agent_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectInviteRecord(Base):
+    __tablename__ = "project_invites"
+    __table_args__ = (
+        UniqueConstraint(
+            "open_key", name="uq_project_invites_open_scope"
+        ),
+        Index(
+            "ix_project_invites_project_status",
+            "company_id",
+            "project_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    inviter_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    invitee_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    scope: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    scope_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending"
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    declined_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    open_key: Mapped[str | None] = mapped_column(
+        String(300), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectMemberRecord(Base):
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "project_id",
+            "user_id",
+            name="uq_project_members_scope",
+        ),
+        Index(
+            "ix_project_members_user_active",
+            "company_id",
+            "user_id",
+            "active",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    added_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    scope_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectItemRecord(Base):
+    __tablename__ = "project_items"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "project_id",
+            "kind",
+            "item_id",
+            name="uq_project_items_scope",
+        ),
+        UniqueConstraint(
+            "agent_slot", name="uq_project_items_one_agent"
+        ),
+        Index(
+            "ix_project_items_project_kind",
+            "company_id",
+            "project_id",
+            "kind",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    agent_slot: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectBriefRecord(Base):
+    __tablename__ = "project_briefs"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", name="uq_project_briefs_project"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    goal: Mapped[str] = mapped_column(ChatContent, nullable=False, default="")
+    background: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    conventions: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    terminology: Mapped[str] = mapped_column(
+        ChatContent, nullable=False, default=""
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    updated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectMemoryRecord(Base):
+    __tablename__ = "project_memories"
+    __table_args__ = (
+        Index(
+            "ix_project_memories_project_created",
+            "company_id",
+            "project_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    content: Mapped[str] = mapped_column(ChatContent, nullable=False)
+    source: Mapped[str] = mapped_column(String(500), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectRepoRecord(Base):
+    __tablename__ = "project_repos"
+    __table_args__ = (
+        Index(
+            "ix_project_repos_project",
+            "company_id",
+            "project_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    reference: Mapped[str] = mapped_column(String(1000), nullable=False)
+    default_branch: Mapped[str] = mapped_column(
+        String(200), nullable=False
+    )
+    purpose: Mapped[str] = mapped_column(String(1000), nullable=False)
+    delivery_mode: Mapped[str] = mapped_column(
+        String(200), nullable=False
+    )
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class ProjectFileRecord(Base):
+    __tablename__ = "project_files"
+    __table_args__ = (
+        Index(
+            "ix_project_files_project_created",
+            "company_id",
+            "project_id",
+            "mounted_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    storage_ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    mounted_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class WorkspaceRefRecord(Base):
+    __tablename__ = "workspace_refs"
+    __table_args__ = (
+        Index(
+            "ix_workspace_refs_scope",
+            "company_id",
+            "scope_type",
+            "scope_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    scope_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    scope_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    root_ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="active"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class CliStateBindingRecord(Base):
+    __tablename__ = "cli_state_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "agent_id",
+            "session_id",
+            "actor_id",
+            "cli_type",
+            "environment_key",
+            name="uq_cli_state_bindings_scope",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    session_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    cli_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    environment_key: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    scope_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    auth_digest: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    state_ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    message_cursor: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    context_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="resume"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class SecurityAuditRecord(Base):
+    __tablename__ = "security_audit_events"
+    __table_args__ = (
+        Index(
+            "ix_security_audit_company_created",
+            "company_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    actor_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    resource_type: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    resource_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    result_category: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
     )

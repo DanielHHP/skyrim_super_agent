@@ -14,6 +14,7 @@ from sqlalchemy import update
 
 from app.core.config import Settings
 from app.db.models import McpGrantRecord
+from app.security.context import current_company
 
 DISCUSSION_TOOLS = ("prepare_task", "list_tasks", "get_task")
 SUPER_DISCUSSION_TOOLS = (
@@ -43,6 +44,7 @@ def _digest(token: str) -> str:
 @dataclass(frozen=True)
 class ActiveGrant:
     grant_id: str
+    company_id: str
     owner_identity: str
     agent_id: str
     session_id: str
@@ -76,6 +78,7 @@ class McpGrantService:
         database: Any,
         *,
         owner_identity: str,
+        company_id: str | None = None,
         agent_id: str,
         session_id: str,
         chat_run_id: str,
@@ -91,8 +94,12 @@ class McpGrantService:
         if bool(draft_id) != bool(draft_type):
             raise ValueError("draft ID and type must be provided together")
         now = _utc_naive()
+        resolved_company = company_id or current_company()
+        if not resolved_company:
+            raise ValueError("MCP grants require a trusted company")
         grant = ActiveGrant(
             grant_id=str(uuid.uuid4()),
+            company_id=resolved_company,
             owner_identity=owner_identity,
             agent_id=agent_id,
             session_id=session_id,
@@ -108,6 +115,7 @@ class McpGrantService:
         database.add(
             McpGrantRecord(
                 id=grant.grant_id,
+                company_id=grant.company_id,
                 token_digest=digest,
                 owner_identity=grant.owner_identity,
                 agent_id=grant.agent_id,
@@ -170,6 +178,7 @@ class McpGrantService:
             subject=grant.owner_identity,
             claims={
                 "grant_id": grant.grant_id,
+                "company_id": grant.company_id,
                 "agent_id": grant.agent_id,
                 "session_id": grant.session_id,
                 "chat_run_id": grant.chat_run_id,
@@ -204,6 +213,60 @@ class McpGrantService:
                 .values(revoked_at=now)
             )
 
+    def revoke_agent_member(
+        self, agent_id: str, owner_identity: str
+    ) -> None:
+        with self._lock:
+            revoked_ids = {
+                grant.grant_id
+                for grant in self._active_by_id.values()
+                if grant.agent_id == agent_id
+                and grant.owner_identity == owner_identity
+            }
+            for grant_id in revoked_ids:
+                self._active_by_id.pop(grant_id, None)
+            self._active_by_digest = {
+                digest: grant
+                for digest, grant in self._active_by_digest.items()
+                if grant.grant_id not in revoked_ids
+            }
+        with self.session_factory.begin() as database:
+            database.execute(
+                update(McpGrantRecord)
+                .where(
+                    McpGrantRecord.agent_id == agent_id,
+                    McpGrantRecord.owner_identity == owner_identity,
+                    McpGrantRecord.revoked_at.is_(None),
+                )
+                .values(revoked_at=_utc_naive())
+            )
+
+    def revoke_sessions(self, session_ids: set[str]) -> None:
+        if not session_ids:
+            return
+        with self._lock:
+            revoked_ids = {
+                grant.grant_id
+                for grant in self._active_by_id.values()
+                if grant.session_id in session_ids
+            }
+            for grant_id in revoked_ids:
+                self._active_by_id.pop(grant_id, None)
+            self._active_by_digest = {
+                digest: grant
+                for digest, grant in self._active_by_digest.items()
+                if grant.grant_id not in revoked_ids
+            }
+        with self.session_factory.begin() as database:
+            database.execute(
+                update(McpGrantRecord)
+                .where(
+                    McpGrantRecord.session_id.in_(session_ids),
+                    McpGrantRecord.revoked_at.is_(None),
+                )
+                .values(revoked_at=_utc_naive())
+            )
+
     def revoke_all(self) -> None:
         with self._lock:
             self._active_by_digest.clear()
@@ -235,6 +298,7 @@ class McpGrantService:
             with self.session_factory.begin() as database:
                 database.add(
                     McpAuditRecord(
+                        company_id=grant.company_id,
                         grant_id=grant.grant_id,
                         owner_identity=grant.owner_identity,
                         agent_id=grant.agent_id,

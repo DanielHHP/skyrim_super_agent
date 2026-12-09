@@ -6,7 +6,9 @@ SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化�
 第 11 节增加外部 Streamable HTTP MCP Connector；第 12 节增加可管理的
 普通 Agent、SuperAgent、多 Session、Skill 绑定、运行快照和成员草案；
 第 13 节增加受控 Inbox、固定事件批次、结构化建议、人工确认建 Task、
-真实状态跟踪和默认关闭的 Mock 澄清推进：
+真实状态跟踪和默认关闭的 Mock 澄清推进；第 14 节增加企业账号登录、
+公司隔离、普通 Agent 两步共享、项目成员/资料、项目 Task、撤权和受控
+协作工作区：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
@@ -97,6 +99,102 @@ Session。新 Session 明确不自动继承其他 Session 的对话或 CLI 上�
 本次未实现账号与企业 SSO、自动长期记忆、复杂多 Agent 编排、智能模型路由、
 多机调度、自动发布，也不声称真实模型一定遵循 Skill。Mock 只证明控制面和
 MCP 协议。
+
+## 企业身份、协作与项目（第 14 节）
+
+迁移到 `0010` 后，浏览器必须先登录，所有 `/api/v1` 业务请求都从服务端
+会话恢复公司、员工和当前角色。客户端提交的 `company_id`、`owner_id`、
+`actor_id` 或管理员 Header 不参与身份判定。登录失败统一返回 401；
+登录与写请求检查受控 Origin，写请求还检查 CSRF token。Cookie 为 HttpOnly、
+`SameSite=Lax`，HTTPS 部署时设置 `AUTH_COOKIE_SECURE=true`。
+
+旧资源保留原 ID 和历史关联。迁移按已有 `owner_identity` 建立明确公司用户；
+它不会自动把所有历史资源交给某个管理员，也不会生成默认公开密码。首位管理员
+必须由受控初始化命令建立：
+
+```bash
+cd backend
+uv run alembic upgrade head
+uv run python -m app.security.bootstrap \
+  --company-slug demo-company \
+  --company-name "示例公司" \
+  --username admin \
+  --display-name "公司管理员"
+```
+
+命令交互读取密码，也可在可信脚本中使用 `--password-stdin`。Compose 环境在
+迁移后执行同一命令，例如
+`docker compose run --rm backend python -m app.security.bootstrap ...`。
+禁止把真实密码写入仓库、默认 `.env` 示例、日志或响应。
+
+| 方法与路径 | 功能 |
+| --- | --- |
+| `POST /api/v1/auth/login` | 组织、账号、密码登录，生成不透明会话 |
+| `GET /api/v1/auth/me` | 当前员工、公司、角色、CSRF token 与过期时间 |
+| `POST /api/v1/auth/logout` | 只撤销当前浏览器会话 |
+| `POST /api/v1/auth/password` | 校验当前密码、改密并撤销全部会话 |
+| `GET/POST /api/v1/admin/users` | 管理员列出或创建本公司用户 |
+| `PATCH /api/v1/admin/users/{id}` | 角色、显示名、状态、密码与版本更新 |
+| `GET /api/v1/directory/users` | 同公司有效人员最小目录 |
+| `POST /api/v1/agents/{id}/invites` | 普通 Agent 所有者创建共享提议 |
+| `POST /api/v1/agent-invites/{id}/confirm|accept|decline|cancel` | 两步邀请状态流转 |
+| `GET /api/v1/agents/{id}/members` | 查询有效直接成员 |
+| `DELETE /api/v1/agents/{id}/members/{user_id}` | 所有者移除或成员退出 |
+| `GET/POST /api/v1/projects` | 可见项目列表与创建项目 |
+| `GET/PATCH /api/v1/projects/{id}` | 项目详情与负责人编辑 |
+| `POST /api/v1/projects/{id}/invites` | 负责人邀请同公司员工 |
+| `POST /api/v1/project-invites/{id}/accept|decline|cancel` | 项目邀请处理 |
+| `GET/DELETE /api/v1/projects/{id}/members...` | 项目成员查询、移除或退出 |
+| `POST/DELETE /api/v1/projects/{id}/agents/{agent}` | 普通 Agent 入项与移出 |
+| `GET/PATCH /api/v1/projects/{id}/brief` | 项目目标、背景、规范和术语 |
+| `GET/POST /api/v1/projects/{id}/memory` | 有来源和操作人的项目记忆 |
+| `GET/POST /api/v1/projects/{id}/repos` | 受控远端仓库引用与用途 |
+| `GET/POST /api/v1/projects/{id}/files` | 受控文本资料挂载 |
+| `GET/POST /api/v1/projects/{id}/tasks` | 项目 Task，复用第 08 节调度与 Harness |
+| `POST /api/v1/projects/{id}/sessions` | 项目成员创建项目可见 Chat Session |
+| `POST /api/v1/projects/{id}/archive|reopen` | 负责人归档与恢复 |
+
+普通 Agent 邀请先处于 `pending_owner_confirmation`，所有者确认共享范围后才
+进入 `pending_invitee`；受邀员工接受前没有访问权。接受事务复查公司、Agent
+所有者、员工状态和范围版本，并建立唯一成员关系。个人 SuperAgent 不可共享。
+撤权后立即拒绝新请求和新 SSE 投递，撤销相关 MCP grant，并请求停止受影响
+运行；清理未确认状态继续保留，不会伪称安全取消。
+
+项目只接受同公司有效员工；负责人只能是创建者本人拥有的普通 Agent。受邀员工
+接受后才加入。项目 Task 必须由当前项目成员发起，执行 Agent 必须属于项目；
+服务端保存真实 actor、项目和上下文版本。默认要求 Docker 自检成功，Local
+不会作为协作任务的回退。项目上下文每轮默认 6000 字符，只放 brief、文件/
+仓库索引和记忆，超限保留引用。
+
+相关配置：
+
+```env
+AUTH_SESSION_ABSOLUTE_SECONDS=28800
+AUTH_SESSION_IDLE_SECONDS=1800
+AUTH_COOKIE_SECURE=false
+AUTH_REQUIRE_ORIGIN=true
+AUTH_REQUIRE_CSRF=true
+COLLABORATION_INVITE_TTL_SECONDS=86400
+COLLABORATION_PROJECT_CONTEXT_CHARS=6000
+COLLABORATION_REQUIRE_DOCKER=true
+```
+
+本课不包含 SSO、部门同步、microVM、分布式撤权总线或项目 SuperAgent 自主
+管理。Docker 共享宿主机内核，不能描述为企业级强隔离；Compose 默认不挂载
+Docker Socket，因此 Compose 内若要执行项目协作任务，需单独提供受控且经过
+验证的 Docker 访问方式。未完成真实 Docker/CLI 与出网验证时，页面和文档
+不得声称协作隔离已经通过。
+
+执行 Docker 项目验收前先重建运行时镜像，使容器内 Mock CLI 与当前代码一致：
+
+```bash
+docker build -f backend/Dockerfile.runtime-mock \
+  -t superagent-runtime-mock:06 backend
+cd backend
+RUN_DOCKER_TESTS=1 uv run pytest -q \
+  tests/test_runtime_docker.py \
+  tests/test_auth_collaboration_api.py::test_project_task_uses_verified_docker_environment
+```
 
 ## Inbox 与事件队列（第 13 节）
 

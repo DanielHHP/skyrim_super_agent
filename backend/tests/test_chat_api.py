@@ -14,7 +14,7 @@ from app.db.models import (
     ChatRunRecord,
     ChatSessionRecord,
 )
-from conftest import reset_caches
+from conftest import _login_client, reset_caches
 
 
 def parse_sse(body: str) -> list[dict]:
@@ -132,9 +132,10 @@ def test_local_chat_second_turn_uses_saved_cli_reference(
         json={"content": "第二轮"},
     )
     assert parse_sse(second.text)[-1]["data"]["saved"] is True
-    assert captured[0].session_ref is None
-    assert captured[1].session_ref
-    assert captured[1].session_ref.startswith("mock-")
+    chat_requests = [item for item in captured if item.mcp_token]
+    assert chat_requests[0].session_ref is None
+    assert chat_requests[1].session_ref
+    assert chat_requests[1].session_ref.startswith("mock-")
 
 
 def test_chat_empty_invalid_missing_and_oversized_messages_are_safe(client):
@@ -215,7 +216,7 @@ def test_missing_workspace_blocks_chat_without_creating_message_or_runtime(
     )
     assert response.status_code == 409
     assert response.json()["code"] == "WORKSPACE_UNAVAILABLE"
-    assert submitted == []
+    assert [item for item in submitted if item.mcp_token] == []
     history = client.get(
         f"/api/v1/chat/sessions/{session_id}/messages"
     ).json()["data"]
@@ -342,6 +343,7 @@ def test_stop_waits_for_confirmed_runtime_exit_and_persists_cancelled(
     monkeypatch.setenv("RUNTIME_MOCK_SCENARIO", "slow")
     reset_caches()
     with TestClient(create_app(), raise_server_exceptions=False) as client:
+        _login_client(client)
         session_id = create_session(client)
         with client.stream(
             "POST",
@@ -407,12 +409,14 @@ def test_interrupted_run_is_recovered_without_reexecution(monkeypatch):
 
     reset_caches()
     with TestClient(create_app(), raise_server_exceptions=False) as first:
+        _login_client(first)
         session_id = create_session(first)
         service = first.app.state.chat_service
         reserved = service._reserve_run_sync(session_id, "will be interrupted")
 
     reset_caches()
     with TestClient(create_app(), raise_server_exceptions=False) as second:
+        _login_client(second)
         history = second.get(
             f"/api/v1/chat/sessions/{session_id}/messages"
         )

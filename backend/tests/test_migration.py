@@ -109,6 +109,22 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             "inbox_work_items",
             "inbox_tracking",
             "inbox_daily_budgets",
+            "companies",
+            "users",
+            "auth_sessions",
+            "agent_members",
+            "agent_invites",
+            "projects",
+            "project_invites",
+            "project_members",
+            "project_items",
+            "project_briefs",
+            "project_memories",
+            "project_repos",
+            "project_files",
+            "workspace_refs",
+            "cli_state_bindings",
+            "security_audit_events",
         }.issubset(chat_tables)
         message_columns = {
             row[0]: row[1]
@@ -125,7 +141,23 @@ def test_empty_database_upgrade_and_idempotent_rerun():
             )
         }
         assert "assignee_agent_id" in task_columns
-        assert {"version", "current_request_id", "source_proposal_id"} <= task_columns
+        assert {
+            "version",
+            "current_request_id",
+            "source_proposal_id",
+            "company_id",
+            "actor_identity",
+            "project_id",
+        } <= task_columns
+        assert connection.execute(
+            text(
+                "SELECT COUNT(*) FROM agents "
+                "WHERE company_id IS NULL"
+            )
+        ).scalar_one() == 0
+        assert connection.execute(
+            text("SELECT COUNT(*) FROM users")
+        ).scalar_one() >= 1
         task_draft_columns = {
             row[0]: row[1]
             for row in connection.execute(

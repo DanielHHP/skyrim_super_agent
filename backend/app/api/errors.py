@@ -8,12 +8,36 @@ from app.agents.errors import AgentServiceError
 from app.automation.errors import AutomationServiceError
 from app.chat.errors import ChatServiceError
 from app.connectors.errors import ConnectorServiceError
+from app.collaboration.errors import CollaborationError
 from app.inbox.errors import InboxServiceError
 from app.skills.errors import SkillServiceError
+from app.security.errors import AuthServiceError
 from app.tasks.errors import TaskServiceError
 
 
 def register_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(CollaborationError)
+    async def collaboration_error(
+        request: Request, exc: CollaborationError
+    ) -> JSONResponse:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+
+    @app.exception_handler(AuthServiceError)
+    async def auth_error(
+        request: Request, exc: AuthServiceError
+    ) -> JSONResponse:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+
     @app.exception_handler(AgentServiceError)
     async def agent_error(
         request: Request, exc: AgentServiceError

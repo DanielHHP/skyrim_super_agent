@@ -175,6 +175,7 @@ class TaskDraftService:
                 assignee_snapshot = None
             record = TaskDraftRecord(
                 id=str(uuid.uuid4()),
+                company_id=grant.company_id,
                 source_kind="chat",
                 owner_identity=grant.owner_identity,
                 agent_id=grant.agent_id,
@@ -303,6 +304,8 @@ class TaskDraftService:
                 task_id = self.tasks.create_queued_task_in_session(
                     database,
                     owner_identity=grant.owner_identity,
+                    company_id=grant.company_id,
+                    actor_identity=grant.owner_identity,
                     agent_id=grant.agent_id,
                     title=draft.title,
                     goal=draft.goal,
@@ -465,6 +468,7 @@ class TaskDraftService:
         """Add inbox-authored task data to the shared draft lifecycle."""
         draft = TaskDraftRecord(
             id=str(uuid.uuid4()),
+            company_id=self.agents.company_id,
             source_kind="inbox",
             owner_identity=owner_identity,
             agent_id=None,
