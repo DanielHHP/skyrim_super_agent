@@ -20,6 +20,9 @@ class Principal:
 _principal: ContextVar[Principal | None] = ContextVar(
     "superagent_principal", default=None
 )
+_request_id: ContextVar[str | None] = ContextVar(
+    "superagent_request_id", default=None
+)
 
 
 def current_principal() -> Principal | None:
@@ -34,6 +37,18 @@ def current_actor(fallback: str) -> str:
 def current_company(fallback: str | None = None) -> str | None:
     principal = current_principal()
     return principal.company_id if principal is not None else fallback
+
+
+def current_request_id() -> str | None:
+    return _request_id.get()
+
+
+def set_current_request_id(value: str | None):
+    return _request_id.set(value)
+
+
+def reset_current_request_id(token) -> None:
+    _request_id.reset(token)
 
 
 def set_current_principal(principal: Principal | None) -> Token:
@@ -71,4 +86,3 @@ def principal_context(
         yield principal
     finally:
         reset_current_principal(token)
-

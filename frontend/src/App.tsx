@@ -5,6 +5,7 @@ import AgentsPage from "./AgentsPage";
 import ChatWorkbench from "./ChatWorkbench";
 import CollaborationPage from "./CollaborationPage";
 import ConnectorsPage from "./ConnectorsPage";
+import CostAuditPage from "./CostAuditPage";
 import InboxPage from "./InboxPage";
 import LoginPage from "./LoginPage";
 import ProjectsPage from "./ProjectsPage";
@@ -28,6 +29,7 @@ type View =
   | "automations"
   | "skills"
   | "connectors"
+  | "cost"
   | "results"
   | "admin";
 
@@ -41,6 +43,7 @@ const NAVIGATION: Array<{ id: View; label: string }> = [
   { id: "automations", label: "Automation" },
   { id: "skills", label: "Skill" },
   { id: "connectors", label: "Connector" },
+  { id: "cost", label: "成本审计" },
   { id: "results", label: "工作成果" },
   { id: "admin", label: "管理" },
 ];
@@ -346,6 +349,11 @@ export default function App() {
         {view === "automations" && <AutomationsPage />}
         {view === "skills" && <SkillsPage />}
         {view === "connectors" && <ConnectorsPage />}
+        {view === "cost" && (
+          <CostAuditPage
+            isAdmin={identity.user.company_role === "admin"}
+          />
+        )}
         {view === "results" && <ResultsPage />}
         {view === "admin" && <AdminPage identity={identity} />}
       </div>

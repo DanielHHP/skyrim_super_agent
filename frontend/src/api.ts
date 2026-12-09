@@ -159,6 +159,52 @@ export type ChatUsage = {
   cost_source: string | null;
 };
 
+export type NormalizedUsage = {
+  usage_id: string;
+  run_kind: string;
+  platform_run_id: string;
+  cli_id: string;
+  requested_model: string | null;
+  selected_model: string;
+  reported_model: string | null;
+  usage_model: string | null;
+  model_match_status: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  reasoning_tokens: number | null;
+  total_tokens: number | null;
+  complete: boolean;
+  source: string | null;
+  is_mock: boolean;
+  estimated_cost: string | null;
+  estimated_currency: string | null;
+  cost_status: "estimated" | "partial" | "unknown";
+  cost_unknown_reason: string | null;
+  price_version: string | null;
+};
+
+export type RoutingDetail = {
+  task_type: string;
+  selected_cli: string;
+  selected_model: string;
+  selected_tier: "economy" | "standard" | "high";
+  selection_source: string;
+  rule_version: string | null;
+  reason_code: string;
+  reason_text: string;
+  price_snapshot: Record<string, unknown> | null;
+  quota: {
+    reservation_id: string;
+    reserved_tokens: number;
+    final_tokens: number | null;
+    status: "reserved" | "settled" | "unknown" | "released";
+    overage: boolean;
+    reservation_version: number;
+  } | null;
+};
+
 export type ChatMessage = {
   message_id: string;
   run_id: string;
@@ -169,6 +215,8 @@ export type ChatMessage = {
   truncated: boolean;
   error: ChatError | null;
   usage: ChatUsage | null;
+  normalized_usage?: NormalizedUsage | null;
+  route?: RoutingDetail | null;
   created_at: string;
 };
 
@@ -725,6 +773,8 @@ export type TaskDetail = TaskSummary & {
   reviewed_at: string | null;
   review_comment: string | null;
   run: TaskRun | null;
+  routing?: RoutingDetail | null;
+  normalized_usage?: NormalizedUsage | null;
 };
 
 export type TaskEvent = {
@@ -1872,4 +1922,310 @@ export async function addProjectFile(
     `/api/v1/projects/${encodeURIComponent(projectId)}/files`,
     { method: "POST", body: JSON.stringify(input) },
   );
+}
+
+export type CostQuota = {
+  period_id: string;
+  user_id: string;
+  period_start: string;
+  period_end: string;
+  timezone: string;
+  unlimited: boolean;
+  limit_tokens: number | null;
+  settled_tokens: number;
+  reserved_tokens: number;
+  unknown_tokens: number;
+  remaining_tokens: number | null;
+  reservation_count: number;
+  unsettled_count: number;
+  unknown_count: number;
+  over_limit: boolean;
+  version: number;
+};
+
+export type CostUsageEntry = {
+  group: string | null;
+  record_count: number;
+  known_token_subtotal: number;
+  known_token_count: number;
+  unknown_count: number;
+  token_status: "complete" | "partial" | "unknown";
+  estimated_cost_by_currency: Record<string, string>;
+  cost_unknown_count: number;
+  cost_status: "complete" | "partial" | "unknown";
+  is_mock: boolean;
+  mock_count?: number;
+  non_mock_count?: number;
+};
+
+export type CostUsageSummary = {
+  group_by: string;
+  range: { start: string; end: string };
+  entries: CostUsageEntry[];
+  record_count: number;
+  unknown_count: number;
+  cost_unknown_count: number;
+  currency_note: string;
+};
+
+export async function getMyCostQuota(): Promise<CostQuota> {
+  return jsonRequest("/api/v1/cost/quota");
+}
+
+export async function getCostUsage(params?: {
+  group_by?: string;
+  run_kind?: string;
+  user_id?: string;
+  project_id?: string;
+  agent_id?: string;
+  model_id?: string;
+}): Promise<CostUsageSummary> {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value) query.set(key, value);
+  }
+  return jsonRequest(
+    `/api/v1/cost/usage${query.size ? `?${query.toString()}` : ""}`,
+  );
+}
+
+export type CostSettings = {
+  timezone: string;
+  unlimited_monthly_tokens: boolean;
+  monthly_token_limit: number | null;
+  reserve_tokens: Record<
+    "chat" | "task" | "inbox_analysis" | "inbox_advancement",
+    number
+  >;
+  version: number;
+  sensitive_rule_version?: string;
+};
+
+export type CostPriceVersion = {
+  price_version_id: string;
+  currency: string;
+  input_price: string;
+  output_price: string;
+  cache_read_price: string | null;
+  cache_write_price: string | null;
+  unit_tokens: number;
+  effective_at: string;
+  version: string;
+  source: string;
+  billing_semantics: Record<string, unknown>;
+  created_at: string;
+};
+
+export type CostModel = {
+  candidate_id: string;
+  cli_id: string;
+  model_id: string;
+  tier: "economy" | "standard" | "high";
+  admin_order: number;
+  enabled: boolean;
+  adapter_registered: boolean;
+  adapter_supports_model: boolean;
+  supported_task_types: string[];
+  supported_data_scopes: string[];
+  supported_environments: string[];
+  supports_model_selection: boolean;
+  revision: number;
+  prices: CostPriceVersion[];
+};
+
+export type CostRule = {
+  rule_id: string;
+  task_type: string;
+  default_tier: "economy" | "standard" | "high";
+  allowed_tiers: Array<"economy" | "standard" | "high">;
+  default_chat_candidate_id: string | null;
+  allow_user_model_selection: boolean;
+  rule_version: string;
+};
+
+export type CostReservation = {
+  reservation_id: string;
+  user_id: string;
+  run_kind: string;
+  platform_run_id: string;
+  runtime_run_id: string | null;
+  reserved_tokens: number;
+  final_tokens: number | null;
+  status: "reserved" | "settled" | "unknown" | "released";
+  overage: boolean;
+  reservation_version: number;
+  settlement_source: string | null;
+  evidence_summary: string | null;
+  unknown_reason: string | null;
+  created_at: string;
+  settled_at: string | null;
+};
+
+export type CostAuditEvent = {
+  audit_id: string;
+  actor_id: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  result: string;
+  request_id: string | null;
+  details: Record<string, string | number | boolean>;
+  created_at: string;
+};
+
+export async function getCostSettings(): Promise<CostSettings> {
+  return jsonRequest("/api/v1/admin/cost/settings");
+}
+
+export async function updateCostSettings(
+  input: Omit<CostSettings, "version" | "sensitive_rule_version"> & {
+    expected_version: number;
+  },
+): Promise<CostSettings> {
+  const { expected_version, ...body } = input;
+  return jsonRequest("/api/v1/admin/cost/settings", {
+    method: "PUT",
+    body: JSON.stringify({ ...body, expected_version }),
+  });
+}
+
+export async function listCostModels(): Promise<CostModel[]> {
+  const data = await jsonRequest<{ models: CostModel[] }>(
+    "/api/v1/admin/cost/models",
+  );
+  return data.models;
+}
+
+export async function createCostModel(input: {
+  cli_id: string;
+  model_id: string;
+  tier: "economy" | "standard" | "high";
+  supported_task_types: string[];
+  supported_environments: string[];
+  admin_order: number;
+  enabled: boolean;
+}): Promise<CostModel> {
+  return jsonRequest("/api/v1/admin/cost/models", {
+    method: "POST",
+    body: JSON.stringify({
+      ...input,
+      supported_data_scopes: [],
+      supports_model_selection: true,
+    }),
+  });
+}
+
+export async function updateCostModel(
+  candidateId: string,
+  input: {
+    expected_revision: number;
+    enabled?: boolean;
+    tier?: "economy" | "standard" | "high";
+    supported_task_types?: string[];
+    supported_environments?: string[];
+    admin_order?: number;
+  },
+): Promise<CostModel> {
+  return jsonRequest(
+    `/api/v1/admin/cost/models/${encodeURIComponent(candidateId)}`,
+    { method: "PATCH", body: JSON.stringify(input) },
+  );
+}
+
+export async function createCostPrice(
+  candidateId: string,
+  input: {
+    currency: string;
+    input_price: string;
+    output_price: string;
+    cache_read_price?: string | null;
+    cache_write_price?: string | null;
+    unit_tokens: number;
+    effective_at: string;
+    version: string;
+    source: string;
+    billing_semantics?: Record<string, string>;
+  },
+): Promise<CostPriceVersion> {
+  return jsonRequest(
+    `/api/v1/admin/cost/models/${encodeURIComponent(candidateId)}/prices`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
+}
+
+export async function listCostRules(): Promise<CostRule[]> {
+  const data = await jsonRequest<{ rules: CostRule[] }>(
+    "/api/v1/admin/cost/rules",
+  );
+  return data.rules;
+}
+
+export async function updateCostRule(
+  taskType: string,
+  input: {
+    default_tier: "economy" | "standard" | "high";
+    allowed_tiers: Array<"economy" | "standard" | "high">;
+    default_chat_candidate_id?: string | null;
+    allow_user_model_selection: boolean;
+    expected_version: number;
+  },
+): Promise<CostRule> {
+  return jsonRequest(
+    `/api/v1/admin/cost/rules/${encodeURIComponent(taskType)}`,
+    { method: "PUT", body: JSON.stringify(input) },
+  );
+}
+
+export async function listAdminQuotas(): Promise<CostQuota[]> {
+  const data = await jsonRequest<{ quotas: CostQuota[] }>(
+    "/api/v1/admin/cost/quotas",
+  );
+  return data.quotas;
+}
+
+export async function setAdminQuota(
+  userId: string,
+  input: {
+    unlimited: boolean;
+    limit_tokens: number | null;
+    expected_version: number;
+  },
+): Promise<CostQuota> {
+  return jsonRequest(
+    `/api/v1/admin/cost/quotas/${encodeURIComponent(userId)}`,
+    { method: "PUT", body: JSON.stringify(input) },
+  );
+}
+
+export async function listCostReservations(
+  status?: string,
+): Promise<CostReservation[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const data = await jsonRequest<{
+    reservations: CostReservation[];
+  }>(`/api/v1/admin/cost/reservations${query}`);
+  return data.reservations;
+}
+
+export async function resolveCostReservation(
+  reservationId: string,
+  input: {
+    action: "settle" | "release";
+    final_tokens?: number | null;
+    evidence: string;
+    idempotency_key: string;
+    expected_version: number;
+  },
+): Promise<CostReservation> {
+  return jsonRequest(
+    `/api/v1/admin/cost/reservations/${encodeURIComponent(reservationId)}/resolve`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
+}
+
+export async function listCostAudit(): Promise<CostAuditEvent[]> {
+  const data = await jsonRequest<{ events: CostAuditEvent[] }>(
+    "/api/v1/admin/cost/audit?limit=50",
+  );
+  return data.events;
 }

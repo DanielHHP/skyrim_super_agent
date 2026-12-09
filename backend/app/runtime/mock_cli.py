@@ -19,6 +19,10 @@ def emit(record: dict[str, Any]) -> None:
 
 
 def mock_output(content: str) -> None:
+    # A Mock output record is a complete logical text segment. The newline
+    # gives downstream safe streaming an explicit trusted boundary.
+    if not content.endswith("\n"):
+        content += "\n"
     emit(
         {
             "type": "mock",

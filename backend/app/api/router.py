@@ -8,6 +8,7 @@ from app.api import (
     chat,
     collaboration,
     connectors,
+    cost_audit,
     health,
     inbox,
     skills,
@@ -26,3 +27,4 @@ api_router.include_router(automations.router)
 api_router.include_router(skills.router)
 api_router.include_router(connectors.router)
 api_router.include_router(inbox.router)
+api_router.include_router(cost_audit.router)

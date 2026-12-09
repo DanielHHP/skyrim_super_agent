@@ -19,7 +19,7 @@ from app.db.models import (
     SecurityAuditRecord,
     UserRecord,
 )
-from app.security.context import Principal
+from app.security.context import Principal, current_request_id
 from app.security.errors import AuthServiceError
 from app.security.passwords import hash_password, verify_password
 
@@ -751,6 +751,7 @@ class AuthService:
                         ),
                         result_category=result_category[:32],
                         metadata_json=safe_metadata,
+                        request_id=current_request_id(),
                         created_at=self._now(),
                     )
                 )

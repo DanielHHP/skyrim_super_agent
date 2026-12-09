@@ -22,6 +22,8 @@ from app.agents.service import AgentService
 from app.connectors.errors import ConnectorServiceError
 from app.connectors.service import ConnectorService
 from app.core.config import Settings
+from app.cost_audit.errors import CostAuditError
+from app.cost_audit.service import CostAuditService
 from app.db.models import (
     AgentRecord,
     ChatSessionRecord,
@@ -32,6 +34,7 @@ from app.db.models import (
     TaskRecord,
     TaskRunRecord,
     TaskUsageRecord,
+    UserRecord,
 )
 from app.runtime.manager import RunHandle, RuntimeManager
 from app.runtime.models import (
@@ -49,6 +52,7 @@ from app.security.context import (
     current_company,
     principal_context,
 )
+from app.security.sensitive import SensitiveSegmentBuffer, redact_text
 from app.tasks.artifacts import (
     PreparedArtifact,
     prepare_workspace,
@@ -113,20 +117,7 @@ def _safe_error_code(value: Any) -> str:
 
 
 def _sanitize_text(value: str) -> str:
-    sanitized = value.replace("\x00", "")
-    sanitized = re.sub(
-        r"(?i)(api[_-]?key|token|authorization)\s*[=:]\s*\S+",
-        r"\1=[REDACTED]",
-        sanitized,
-    )
-    sanitized = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", sanitized)
-    sanitized = re.sub(
-        r"(?<![A-Za-z0-9])/(?:Users|home|tmp|private|var|opt|app|root)"
-        r"(?:/[^\s:;,'\"\]\[(){}]+)*",
-        "[PATH]",
-        sanitized,
-    )
-    return sanitized
+    return redact_text(value)
 
 
 @dataclass
@@ -139,10 +130,13 @@ class TaskUsageAccumulator:
     source: str | None = None
     cost: float | None = None
     cost_source: str | None = None
+    is_cumulative: bool | None = None
     _last_raw: dict[str, Any] | None = None
 
     def merge(self, raw: dict[str, Any], *, authoritative: bool = False) -> None:
         cumulative = raw.get("is_cumulative") is True
+        if isinstance(raw.get("is_cumulative"), bool):
+            self.is_cumulative = raw["is_cumulative"]
         if authoritative and (cumulative or self._last_raw == raw):
             for key in (
                 "input_tokens",
@@ -213,6 +207,7 @@ class TaskUsageAccumulator:
             "cost": self.cost,
             "currency": "USD" if self.cost is not None else None,
             "cost_source": self.cost_source,
+            "is_cumulative": self.is_cumulative,
         }
 
 
@@ -265,6 +260,7 @@ class TrackedRun:
     started_at: datetime | None = None
     external_servers: tuple[ExternalMcpServerConfig, ...] = ()
     agent_materials: PreparedAgentMaterials | None = None
+    display_buffer: SensitiveSegmentBuffer | None = None
 
 
 @dataclass(frozen=True)
@@ -319,12 +315,14 @@ class TaskService:
         session_factory: Any,
         connectors: ConnectorService,
         agents: AgentService,
+        cost_audit: CostAuditService,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.session_factory = session_factory
         self.connectors = connectors
         self.agents = agents
+        self.cost_audit = cost_audit
         self.default_identity = settings.task_identity.strip()
         self.templates = InputTemplateCatalog(
             Path(settings.task_template_root)
@@ -678,6 +676,8 @@ class TaskService:
         goal: str,
         acceptance_criteria: str | None,
         input_template_id: str | None,
+        company_id: str | None = None,
+        actor_id: str | None = None,
     ) -> PreparedTask:
         normalized_goal = goal.strip()
         normalized_acceptance = (acceptance_criteria or "").strip()
@@ -706,6 +706,29 @@ class TaskService:
             raise TaskServiceError(
                 422, "TITLE_TOO_LONG", "title exceeds the configured limit"
             )
+        try:
+            self.cost_audit.validate_input(
+                "\n".join(
+                    [
+                        normalized_title,
+                        normalized_goal,
+                        normalized_acceptance,
+                    ]
+                ),
+                company_id=company_id or self.company_id,
+                actor_id=actor_id or self.identity,
+                code="SENSITIVE_INPUT",
+                resource_type="task_submission",
+                affected_length=(
+                    len(normalized_title)
+                    + len(normalized_goal)
+                    + len(normalized_acceptance)
+                ),
+            )
+        except CostAuditError as exc:
+            raise TaskServiceError(
+                exc.status_code, exc.code, exc.message
+            ) from exc
 
         template: InputTemplate | None = None
         if input_template_id:
@@ -748,6 +771,8 @@ class TaskService:
             goal=goal,
             acceptance_criteria=acceptance_criteria,
             input_template_id=input_template_id,
+            company_id=company_id,
+            actor_id=actor_identity,
         )
         return self._insert_task_record(
             database,
@@ -1030,6 +1055,22 @@ class TaskService:
                 updated_at=now,
             )
         )
+        self.cost_audit.append_audit_sync(
+            database,
+            company_id=company_id or self.company_id or "",
+            actor_id=actor_identity or self.identity,
+            action="task.submit",
+            resource_type="task",
+            resource_id=task_id,
+            result_category="accepted",
+            metadata={
+                "project_id": project_id,
+                "source_session_id": source_session_id,
+                "input_template_id": (
+                    prepared.template.id if prepared.template else None
+                ),
+            },
+        )
         return task_id
 
     def _load_task_sync(self, task_id: str) -> dict[str, Any]:
@@ -1242,6 +1283,24 @@ class TaskService:
             "run": self._run_payload(run, usage, warnings)
             if run is not None
             else None,
+            "routing": (
+                self.cost_audit.route_detail(
+                    task.company_id,
+                    "task",
+                    run.id,
+                )
+                if run is not None
+                else None
+            ),
+            "normalized_usage": (
+                self.cost_audit.run_usage_detail(
+                    task.company_id,
+                    "task",
+                    run.id,
+                )
+                if run is not None
+                else None
+            ),
         }
 
     def _run_payload(
@@ -1310,6 +1369,31 @@ class TaskService:
                 )
             )
             if run is None:
+                if cursor:
+                    try:
+                        raw = base64.urlsafe_b64decode(
+                            cursor.encode("ascii")
+                        ).decode("ascii")
+                        cursor_task, _cursor_run, sequence_text = raw.split(
+                            ":", 2
+                        )
+                        int(sequence_text)
+                    except (
+                        ValueError,
+                        UnicodeError,
+                        base64.binascii.Error,
+                    ) as exc:
+                        raise TaskServiceError(
+                            422,
+                            "INVALID_CURSOR",
+                            "event cursor is invalid",
+                        ) from exc
+                    if cursor_task != task_id:
+                        raise TaskServiceError(
+                            422,
+                            "INVALID_CURSOR",
+                            "event cursor is invalid",
+                        )
                 return {"events": [], "next_cursor": None}
             after = self._decode_cursor(cursor, task_id, run.id)
             events = list(
@@ -1749,6 +1833,15 @@ class TaskService:
                 task.block_reason = "service_interrupted"
                 task.updated_at = now
                 if run is not None and run.status in ACTIVE_RUN_STATUSES:
+                    self.cost_audit.mark_unknown_sync(
+                        database,
+                        company_id=(
+                            task.company_id or self.company_id or ""
+                        ),
+                        run_kind="task",
+                        platform_run_id=run.id,
+                        reason="task_run_interrupted_after_restart",
+                    )
                     run.status = "interrupted"
                     run.error_category = "service"
                     run.error_code = "service_interrupted"
@@ -1818,6 +1911,14 @@ class TaskService:
                 claimed=claimed,
                 workspace=self.workspace_root / claimed.workspace_ref,
                 last_activity_at=claimed.created_at,
+                display_buffer=SensitiveSegmentBuffer(
+                    rules=(
+                        await asyncio.to_thread(
+                            self.cost_audit.policy_for_company,
+                            claimed.company_id or self.company_id or "",
+                        )
+                    )[0]
+                ),
             )
             self._active[claimed.task_id] = tracker
             with principal_context(
@@ -1832,115 +1933,227 @@ class TaskService:
     def _claim_next_sync(self) -> ClaimedTask | None:
         now = _utc_naive()
         with self.session_factory.begin() as database:
-            task = database.scalar(
-                select(TaskRecord)
-                .where(TaskRecord.status == "queued")
-                .order_by(TaskRecord.created_at.asc(), TaskRecord.id.asc())
-                .limit(1)
-                .with_for_update()
-            )
-            if task is None:
-                return None
-            changed = database.execute(
-                update(TaskRecord)
-                .where(
-                    TaskRecord.id == task.id,
-                    TaskRecord.status == "queued",
+            candidate_ids = list(
+                database.scalars(
+                    select(TaskRecord.id)
+                    .where(
+                        TaskRecord.status == "queued",
+                        or_(
+                            TaskRecord.block_reason.is_(None),
+                            TaskRecord.block_reason
+                            != "ACTOR_UNAVAILABLE",
+                        ),
+                    )
+                    .order_by(
+                        TaskRecord.created_at.asc(),
+                        TaskRecord.id.asc(),
+                    )
+                    .limit(20)
                 )
-                .values(status="running", stop_requested=False, updated_at=now)
-            ).rowcount
-            if changed != 1:
-                return None
-            config = dict(task.config_snapshot or {})
-            run = database.scalar(
-                select(TaskRunRecord)
-                .where(TaskRunRecord.task_id == task.id)
-                .with_for_update()
             )
-            resumed = run is not None
-            if run is None:
-                run_id = str(uuid.uuid4())
-                workspace_ref = (
-                    f"project-tasks/{task.project_id}/{task.id}/{run_id}"
-                    if task.project_id
-                    else f"tasks/{task.id}/{run_id}"
+            for candidate_id in candidate_ids:
+                task = database.scalar(
+                    select(TaskRecord)
+                    .where(
+                        TaskRecord.id == candidate_id,
+                        TaskRecord.status == "queued",
+                    )
+                    .with_for_update()
                 )
-                run = TaskRunRecord(
-                    id=run_id,
+                if task is None:
+                    continue
+                config = dict(task.config_snapshot or {})
+                trusted_actor = (
+                    task.actor_identity or task.owner_identity
+                )
+                actor_exists = database.scalar(
+                    select(UserRecord.id).where(
+                        UserRecord.id == trusted_actor,
+                        UserRecord.company_id == task.company_id,
+                        UserRecord.status == "active",
+                    )
+                )
+                if actor_exists is None:
+                    config["admission_blocked"] = {
+                        "code": "ACTOR_UNAVAILABLE",
+                        "message": (
+                            "The task's trusted responsible user is unavailable."
+                        ),
+                        "checked_at": _iso_utc(now),
+                    }
+                    task.config_snapshot = config
+                    task.block_reason = "ACTOR_UNAVAILABLE"
+                    task.updated_at = now
+                    continue
+                run = database.scalar(
+                    select(TaskRunRecord)
+                    .where(TaskRunRecord.task_id == task.id)
+                    .with_for_update()
+                )
+                if run is None:
+                    run_id = str(uuid.uuid4())
+                    workspace_ref = (
+                        f"project-tasks/{task.project_id}/{task.id}/{run_id}"
+                        if task.project_id
+                        else f"tasks/{task.id}/{run_id}"
+                    )
+                else:
+                    if run.status not in {
+                        "waiting_confirmation",
+                        "queued",
+                    }:
+                        continue
+                    run_id = run.id
+                    workspace_ref = run.workspace_ref
+                artifact_mode = str(
+                    config.get("artifact_mode") or "generic"
+                )
+                task_type = {
+                    "generic": "task_generic",
+                    "coding": "task_coding",
+                    "content": "task_content",
+                }.get(artifact_mode, "task_generic")
+                agent_snapshot = config.get("agent")
+                requested_model = None
+                if (
+                    isinstance(agent_snapshot, dict)
+                    and agent_snapshot.get("model_mode") == "pinned"
+                ):
+                    execution = agent_snapshot.get("execution") or {}
+                    requested_model = execution.get("model_id")
+                try:
+                    admission = self.cost_audit.admit_run_sync(
+                        database,
+                        company_id=task.company_id or self.company_id or "",
+                        user_id=(
+                            trusted_actor
+                        ),
+                        run_kind="task",
+                        platform_run_id=run_id,
+                        task_type=task_type,
+                        adapter=str(config.get("adapter") or ""),
+                        environment=str(
+                            config.get("environment") or "local"
+                        ),
+                        requested_model=requested_model,
+                        data_scope="internal",
+                        request_id=f"task-{run_id}",
+                        agent_id=config.get("agent_id"),
+                        project_id=task.project_id,
+                        related_task_id=task.id,
+                    )
+                except CostAuditError as exc:
+                    config["admission_blocked"] = {
+                        "code": exc.code,
+                        "message": _sanitize_text(exc.message)[:500],
+                        "checked_at": _iso_utc(now),
+                    }
+                    task.config_snapshot = config
+                    task.block_reason = exc.code
+                    task.updated_at = now
+                    continue
+                config["routing"] = admission.config()
+                config["adapter"] = admission.cli_id
+                config["model_id"] = admission.model_id
+                config.pop("admission_blocked", None)
+                task.config_snapshot = config
+                task.status = "running"
+                task.stop_requested = False
+                task.block_reason = None
+                task.updated_at = now
+                resumed = run is not None
+                if run is None:
+                    run = TaskRunRecord(
+                        id=run_id,
+                        task_id=task.id,
+                        runtime_run_id=None,
+                        cli_session_id=None,
+                        cli=admission.cli_id,
+                        model=admission.model_id,
+                        environment=str(
+                            config.get("environment") or "local"
+                        ),
+                        workspace_ref=workspace_ref,
+                        status="starting",
+                        config_snapshot=config,
+                        result=None,
+                        result_truncated=False,
+                        events_truncated=False,
+                        event_bytes=0,
+                        next_event_sequence=1,
+                        error_category=None,
+                        error_code=None,
+                        error_message=None,
+                        stop_reason=None,
+                        no_output_warned=False,
+                        timeout_requested=False,
+                        last_event_at=None,
+                        started_at=None,
+                        finished_at=None,
+                        cleanup_confirmed=None,
+                        resource_id=None,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    database.add(run)
+                else:
+                    run.status = "starting"
+                    run.cli = admission.cli_id
+                    run.model = admission.model_id
+                    run.config_snapshot = config
+                    run.result = None
+                    run.result_truncated = False
+                    run.error_category = None
+                    run.error_code = None
+                    run.error_message = None
+                    run.stop_reason = None
+                    run.no_output_warned = False
+                    run.timeout_requested = False
+                    run.finished_at = None
+                    run.cleanup_confirmed = None
+                    run.resource_id = None
+                    run.updated_at = now
+                self.cost_audit.append_audit_sync(
+                    database,
+                    company_id=task.company_id or self.company_id or "",
+                    actor_id=(
+                        trusted_actor
+                    ),
+                    action="task.start",
+                    resource_type="task_run",
+                    resource_id=run_id,
+                    result_category="accepted",
+                    request_id=f"task-{run_id}",
+                    metadata={
+                        "task_id": task.id,
+                        "adapter": admission.cli_id,
+                        "model": admission.model_id,
+                    },
+                )
+                return ClaimedTask(
                     task_id=task.id,
-                    runtime_run_id=None,
-                    cli_session_id=None,
-                    cli=str(config.get("adapter") or "mock"),
-                    model=config.get("model_id"),
+                    run_id=run_id,
+                    company_id=task.company_id,
+                    actor_identity=(
+                        trusted_actor
+                    ),
+                    project_id=task.project_id,
+                    title=task.title,
+                    goal=task.goal,
+                    acceptance_criteria=task.acceptance_criteria,
+                    input_template_id=task.input_template_id,
+                    workspace_ref=workspace_ref,
+                    cli=admission.cli_id,
+                    model=admission.model_id,
                     environment=str(
                         config.get("environment") or "local"
                     ),
-                    workspace_ref=workspace_ref,
-                    status="starting",
-                    config_snapshot=config,
-                    result=None,
-                    result_truncated=False,
-                    events_truncated=False,
-                    event_bytes=0,
-                    next_event_sequence=1,
-                    error_category=None,
-                    error_code=None,
-                    error_message=None,
-                    stop_reason=None,
-                    no_output_warned=False,
-                    timeout_requested=False,
-                    last_event_at=None,
-                    started_at=None,
-                    finished_at=None,
-                    cleanup_confirmed=None,
-                    resource_id=None,
+                    artifact_mode=artifact_mode,
                     created_at=now,
-                    updated_at=now,
+                    config_snapshot=config,
+                    resumed=resumed,
                 )
-                database.add(run)
-            else:
-                if run.status not in {
-                    "waiting_confirmation",
-                    "queued",
-                }:
-                    return None
-                run_id = run.id
-                workspace_ref = run.workspace_ref
-                run.status = "starting"
-                run.config_snapshot = config
-                run.result = None
-                run.result_truncated = False
-                run.error_category = None
-                run.error_code = None
-                run.error_message = None
-                run.stop_reason = None
-                run.no_output_warned = False
-                run.timeout_requested = False
-                run.finished_at = None
-                run.cleanup_confirmed = None
-                run.resource_id = None
-                run.updated_at = now
-            return ClaimedTask(
-                task_id=task.id,
-                run_id=run_id,
-                company_id=task.company_id,
-                actor_identity=task.actor_identity or task.owner_identity,
-                project_id=task.project_id,
-                title=task.title,
-                goal=task.goal,
-                acceptance_criteria=task.acceptance_criteria,
-                input_template_id=task.input_template_id,
-                workspace_ref=workspace_ref,
-                cli=run.cli,
-                model=run.model,
-                environment=run.environment,
-                artifact_mode=str(
-                    config.get("artifact_mode") or "generic"
-                ),
-                created_at=now,
-                config_snapshot=config,
-                resumed=resumed,
-            )
+        return None
 
     async def _run_claimed(self, tracked: TrackedRun) -> None:
         result: RunResult | None = None
@@ -2027,6 +2240,33 @@ class TaskService:
                 context_materials = (
                     tracked.agent_materials.context_materials
                 )
+            runtime_values = [
+                self._execution_goal(tracked.claimed),
+                tracked.claimed.acceptance_criteria,
+                *context_materials,
+            ]
+            if isinstance(agent_snapshot, dict):
+                runtime_values.extend(
+                    [
+                        str(agent_snapshot.get("role_description") or ""),
+                        str(agent_snapshot.get("personality") or ""),
+                    ]
+                )
+            try:
+                self.cost_audit.validate_runtime_inputs(
+                    runtime_values,
+                    company_id=(
+                        tracked.claimed.company_id or self.company_id
+                    ),
+                    actor_id=tracked.claimed.actor_identity,
+                    request_id=f"task-{tracked.claimed.run_id}",
+                    resource_type="task_run",
+                    resource_id=tracked.claimed.run_id,
+                )
+            except CostAuditError as exc:
+                raise TaskExecutionError(
+                    exc.code, exc.message
+                ) from exc
             request = RunRequest(
                 goal=self._execution_goal(tracked.claimed),
                 workspace=tracked.workspace,
@@ -2123,7 +2363,9 @@ class TaskService:
                         cleanup_confirmed = False
         except TaskExecutionError as exc:
             tracked.error_category = (
-                "connector"
+                "security"
+                if exc.code == "SENSITIVE_RUNTIME_INPUT"
+                else "connector"
                 if exc.code.startswith("CONNECTOR_")
                 else "workspace"
                 if "WORKSPACE" in exc.code
@@ -2210,17 +2452,22 @@ class TaskService:
                             True,
                         )
                     elif event.type == RunEventType.OUTPUT:
-                        text = _sanitize_text(event.content or "")
+                        text = (event.content or "").replace("\x00", "")
                         truncated = bool(event.data.get("truncated"))
                         clipped, platform_truncated = self._append_output(
                             tracked, text
                         )
-                        if clipped or platform_truncated:
+                        segments = (
+                            tracked.display_buffer.feed(clipped)
+                            if tracked.display_buffer is not None
+                            else [redact_text(clipped)]
+                        )
+                        for segment in segments:
                             await asyncio.to_thread(
                                 self._record_event_sync,
                                 tracked.claimed.run_id,
                                 "output",
-                                clipped,
+                                segment,
                                 truncated or platform_truncated,
                                 event.timestamp,
                                 False,
@@ -2296,6 +2543,23 @@ class TaskService:
                             "error_type": type(exc).__name__,
                         },
                     )
+                    await self._request_stop(
+                        tracked, "persistence_failure"
+                    )
+        if tracked.display_buffer is not None:
+            for segment in tracked.display_buffer.flush():
+                try:
+                    await asyncio.to_thread(
+                        self._record_event_sync,
+                        tracked.claimed.run_id,
+                        "output",
+                        segment,
+                        tracked.output_truncated,
+                        _utc_naive(),
+                        False,
+                    )
+                except Exception:
+                    tracked.persistence_failed = True
                     await self._request_stop(
                         tracked, "persistence_failure"
                     )
@@ -3170,6 +3434,7 @@ class TaskService:
                 # The previous attempt may have committed before the client
                 # observed an error. A retry must not overwrite that outcome.
                 return
+            first_terminal_commit = True
             task.status = snapshot.status
             task.version += 1
             task.current_request_id = None
@@ -3195,6 +3460,41 @@ class TaskService:
             run.cli_session_id = snapshot.cli_session_id
             run.updated_at = now
             self._upsert_usage(database, run, snapshot.usage)
+            self.cost_audit.settle_run_sync(
+                database,
+                company_id=task.company_id or self.company_id or "",
+                run_kind="task",
+                platform_run_id=run.id,
+                usage=snapshot.usage,
+                cli_id=run.cli,
+                selected_model=run.model or run.cli,
+                runtime_run_id=run.runtime_run_id,
+                session_ref=run.cli_session_id,
+                started=run.started_at is not None,
+                cleanup_confirmed=snapshot.cleanup_confirmed,
+                agent_id=task.assignee_agent_id
+                or (task.config_snapshot or {}).get("agent_id"),
+                project_id=task.project_id,
+                related_task_id=task.id,
+                request_id=f"task-{run.id}",
+            )
+            if first_terminal_commit:
+                self.cost_audit.append_audit_sync(
+                    database,
+                    company_id=task.company_id or self.company_id or "",
+                    actor_id=(
+                        task.actor_identity or task.owner_identity
+                    ),
+                    action="task.terminal",
+                    resource_type="task_run",
+                    resource_id=run.id,
+                    result_category=snapshot.status,
+                    request_id=f"task-{run.id}",
+                    metadata={
+                        "task_id": task.id,
+                        "error_code": snapshot.error_code,
+                    },
+                )
             self._upsert_artifacts(database, run, snapshot.artifacts)
             finished_exists = database.scalar(
                 select(TaskEventRecord.id).where(

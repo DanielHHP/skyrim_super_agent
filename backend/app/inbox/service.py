@@ -18,6 +18,8 @@ from sqlalchemy.exc import IntegrityError
 from app.agents.errors import AgentServiceError
 from app.agents.service import AgentService
 from app.core.config import Settings
+from app.cost_audit.errors import CostAuditError
+from app.cost_audit.service import CostAuditService
 from app.db.models import (
     AgentRecord,
     InboxActionRecord,
@@ -64,6 +66,7 @@ from app.security.context import (
     current_company,
     principal_context,
 )
+from app.security.sensitive import SensitiveSegmentBuffer, redact_text
 from app.tasks.errors import TaskServiceError
 from app.tasks.service import TaskService, TaskUsageAccumulator
 from app.task_drafts.service import DraftServiceError, TaskDraftService
@@ -118,19 +121,7 @@ def _safe_code(value: str) -> str:
 
 
 def _safe_text(value: str, limit: int = 4096) -> str:
-    sanitized = value.replace("\x00", "")
-    sanitized = re.sub(
-        r"(?i)(api[_-]?key|token|authorization)\s*[=:]\s*\S+",
-        r"\1=[REDACTED]",
-        sanitized,
-    )
-    sanitized = re.sub(
-        r"(?<![A-Za-z0-9])/(?:Users|home|tmp|private|var|opt|app|root)"
-        r"(?:/[^\s:;,'\"\]\[(){}]+)*",
-        "[PATH]",
-        sanitized,
-    )
-    return sanitized[-limit:]
+    return redact_text(value, limit=limit)[-limit:]
 
 
 @dataclass(frozen=True)
@@ -141,6 +132,9 @@ class ClaimedBatch:
     priority: str
     events: tuple[dict[str, Any], ...]
     task_candidates: tuple[dict[str, Any], ...]
+    run_id: str = ""
+    cli_id: str = "mock"
+    model_id: str | None = None
     resumed: bool = False
 
 
@@ -172,6 +166,7 @@ class InboxService:
         task_service: TaskService,
         agent_service: AgentService,
         task_drafts: TaskDraftService,
+        cost_audit: CostAuditService,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.settings = settings
@@ -180,6 +175,7 @@ class InboxService:
         self.tasks = task_service
         self.agents = agent_service
         self.task_drafts = task_drafts
+        self.cost_audit = cost_audit
         self.default_identity = settings.inbox_identity.strip()
         self.clock = clock or _now_utc
         self.workspace_root = runtime.config.allowed_workspace_roots[0]
@@ -188,6 +184,7 @@ class InboxService:
         self._tracking_task: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._background_active = False
+        self._admission_retry_at: datetime | None = None
         self._validate_settings()
 
     @property
@@ -288,8 +285,13 @@ class InboxService:
             await asyncio.gather(*loops, return_exceptions=True)
 
     def notify(self) -> None:
+        self._admission_retry_at = None
         self._wake.set()
         self.tasks.notify()
+
+    def clear_admission_block(self) -> None:
+        self._admission_retry_at = None
+        self.notify()
 
     async def ingest_mock_event(
         self,
@@ -618,6 +620,15 @@ class InboxService:
                 )
             )
             for run in runs:
+                self.cost_audit.mark_unknown_sync(
+                    database,
+                    company_id=(
+                        run.company_id or self.company_id or ""
+                    ),
+                    run_kind=run.purpose,
+                    platform_run_id=run.id,
+                    reason="inbox_run_interrupted_after_restart",
+                )
                 run.status = "interrupted"
                 run.finished_at = now
                 run.cleanup_confirmed = False
@@ -794,12 +805,18 @@ class InboxService:
             "priority": event.priority,
             "triage_reason": event.triage_reason,
             "status": event.status,
+            "blocked_reason": event.blocked_reason,
             "received_at": _iso_utc(event.received_at),
         }
 
     def _claim_due_batch_sync(
         self, now: datetime
     ) -> ClaimedBatch | None:
+        if (
+            self._admission_retry_at is not None
+            and now < self._admission_retry_at
+        ):
+            return None
         retry = self._claim_retry_sync(now)
         if retry is not None:
             return retry
@@ -814,6 +831,7 @@ class InboxService:
                         InboxEventRecord.owner_identity == self.identity,
                         InboxEventRecord.source_instance_id == source.id,
                         InboxEventRecord.status == "pending",
+                        InboxEventRecord.blocked_reason.is_(None),
                     )
                     .order_by(
                         InboxEventRecord.priority.asc(),
@@ -873,6 +891,62 @@ class InboxService:
                         )
                         first.updated_at = now
                     return None
+                try:
+                    self.cost_audit.validate_runtime_inputs(
+                        [
+                            *[
+                                str(item.text or "")
+                                for item in members
+                            ],
+                            *[
+                                " ".join(
+                                    str(value)
+                                    for value in (
+                                        task.get("title"),
+                                        task.get("status"),
+                                    )
+                                    if value
+                                )
+                                for task in candidate_tasks
+                            ],
+                        ],
+                        company_id=self.company_id,
+                        actor_id=self.identity,
+                        request_id=f"inbox-batch-{event.id}",
+                        resource_type="inbox_event",
+                        resource_id=event.id,
+                    )
+                except CostAuditError as exc:
+                    for member in members:
+                        member.blocked_reason = exc.code
+                        member.status = "pending"
+                        member.triage_reason = (
+                            "sensitive_input: blocked before model analysis"
+                        )
+                        member.updated_at = now
+                    return None
+                run_id = str(uuid.uuid4())
+                try:
+                    admission = self.cost_audit.admit_run_sync(
+                        database,
+                        company_id=self.company_id or "",
+                        user_id=self.identity,
+                        run_kind="inbox_analysis",
+                        platform_run_id=run_id,
+                        task_type="inbox_analysis",
+                        adapter=self.runtime.config.default_adapter,
+                        environment=(
+                            self.runtime.config.default_environment
+                        ),
+                        data_scope="internal",
+                        request_id=f"inbox-{run_id}",
+                    )
+                except CostAuditError as exc:
+                    if exc.code == "TOKEN_QUOTA_EXCEEDED":
+                        self._admission_retry_at = now + timedelta(
+                            seconds=60
+                        )
+                    return None
                 batch_id = str(uuid.uuid4())
                 batch = InboxBatchRecord(
                     id=batch_id,
@@ -900,6 +974,39 @@ class InboxService:
                 )
                 database.add(batch)
                 database.flush()
+                database.add(
+                    InboxRunRecord(
+                        id=run_id,
+                        company_id=self.company_id,
+                        owner_identity=self.identity,
+                        purpose="inbox_analysis",
+                        batch_id=batch_id,
+                        action_id=None,
+                        attempt_no=1,
+                        runtime_ref=None,
+                        cli=admission.cli_id,
+                        model=admission.model_id,
+                        environment=(
+                            self.runtime.config.default_environment
+                        ),
+                        status="starting",
+                        started_at=None,
+                        finished_at=None,
+                        cleanup_confirmed=None,
+                        input_tokens=None,
+                        output_tokens=None,
+                        cache_read_tokens=None,
+                        cache_write_tokens=None,
+                        reasoning_tokens=None,
+                        usage_source=None,
+                        cost=None,
+                        currency=None,
+                        error_code=None,
+                        error_message=None,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
                 for ordinal, member in enumerate(members, start=1):
                     database.add(
                         InboxBatchEventRecord(
@@ -921,6 +1028,9 @@ class InboxService:
                         self._analysis_event(item) for item in members
                     ),
                     task_candidates=tuple(candidate_tasks),
+                    run_id=run_id,
+                    cli_id=admission.cli_id,
+                    model_id=admission.model_id,
                 )
         return None
 
@@ -970,15 +1080,6 @@ class InboxService:
                 and latest_run.cleanup_confirmed is False
             ):
                 return None
-            batch.active_attempt += 1
-            batch.attempt_count += 1
-            batch.status = "processing"
-            batch.next_retry_at = None
-            batch.error_code = None
-            batch.error_message = None
-            batch.finished_at = None
-            batch.started_at = now
-            batch.updated_at = now
             events = list(
                 database.scalars(
                     select(InboxEventRecord)
@@ -992,11 +1093,113 @@ class InboxService:
                     .with_for_update()
                 )
             )
+            candidates = self._candidate_tasks_sync(database)
+            try:
+                self.cost_audit.validate_runtime_inputs(
+                    [
+                        *[str(item.text or "") for item in events],
+                        *[
+                            " ".join(
+                                str(value)
+                                for value in (
+                                    task.get("title"),
+                                    task.get("status"),
+                                )
+                                if value
+                            )
+                            for task in candidates
+                        ],
+                    ],
+                    company_id=self.company_id,
+                    actor_id=self.identity,
+                    request_id=f"inbox-retry-{batch.id}",
+                    resource_type="inbox_batch",
+                    resource_id=batch.id,
+                )
+            except CostAuditError as exc:
+                batch.error_code = exc.code
+                batch.error_message = (
+                    "Stored batch input was blocked before model analysis."
+                )
+                batch.updated_at = now
+                for event in events:
+                    event.blocked_reason = exc.code
+                    event.updated_at = now
+                return None
+            run_id = str(uuid.uuid4())
+            try:
+                admission = self.cost_audit.admit_run_sync(
+                    database,
+                    company_id=self.company_id or "",
+                    user_id=self.identity,
+                    run_kind="inbox_analysis",
+                    platform_run_id=run_id,
+                    task_type="inbox_analysis",
+                    adapter=self.runtime.config.default_adapter,
+                    environment=self.runtime.config.default_environment,
+                    data_scope="internal",
+                    request_id=f"inbox-{run_id}",
+                )
+            except CostAuditError as exc:
+                batch.error_code = exc.code
+                batch.next_retry_at = now + timedelta(seconds=60)
+                batch.updated_at = now
+                if exc.code == "TOKEN_QUOTA_EXCEEDED":
+                    self._admission_retry_at = now + timedelta(
+                        seconds=60
+                    )
+                return None
+            batch.active_attempt += 1
+            batch.attempt_count += 1
+            batch.status = "processing"
+            batch.next_retry_at = None
+            batch.error_code = None
+            batch.error_message = None
+            batch.finished_at = None
+            batch.started_at = now
+            batch.updated_at = now
+            database.add(
+                InboxRunRecord(
+                    id=run_id,
+                    company_id=self.company_id,
+                    owner_identity=self.identity,
+                    purpose="inbox_analysis",
+                    batch_id=batch.id,
+                    action_id=None,
+                    attempt_no=batch.active_attempt,
+                    runtime_ref=None,
+                    cli=admission.cli_id,
+                    model=admission.model_id,
+                    environment=self.runtime.config.default_environment,
+                    status="starting",
+                    started_at=None,
+                    finished_at=None,
+                    cleanup_confirmed=None,
+                    input_tokens=None,
+                    output_tokens=None,
+                    cache_read_tokens=None,
+                    cache_write_tokens=None,
+                    reasoning_tokens=None,
+                    usage_source=None,
+                    cost=None,
+                    currency=None,
+                    error_code=None,
+                    error_message=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
             for event in events:
                 event.status = "processing"
                 event.updated_at = now
             return self._claimed_existing_batch(
-                database, batch, events, resumed=True
+                database,
+                batch,
+                events,
+                resumed=True,
+                run_id=run_id,
+                cli_id=admission.cli_id,
+                model_id=admission.model_id,
             )
 
     def _claimed_existing_batch(
@@ -1006,6 +1209,9 @@ class InboxService:
         events: list[InboxEventRecord],
         *,
         resumed: bool,
+        run_id: str,
+        cli_id: str,
+        model_id: str | None,
     ) -> ClaimedBatch:
         candidates = self._candidate_tasks_sync(database)
         return ClaimedBatch(
@@ -1015,6 +1221,9 @@ class InboxService:
             priority=batch.priority,
             events=tuple(self._analysis_event(item) for item in events),
             task_candidates=tuple(candidates),
+            run_id=run_id,
+            cli_id=cli_id,
+            model_id=model_id,
             resumed=resumed,
         )
 
@@ -1129,11 +1338,7 @@ class InboxService:
                     True,
                 )
                 return False, True
-            run_id = await asyncio.to_thread(
-                self._insert_run_sync,
-                claimed,
-                "inbox_analysis",
-            )
+            run_id = claimed.run_id
             outcome = await self._execute_runtime(
                 run_id=run_id,
                 goal=goal,
@@ -1239,7 +1444,16 @@ class InboxService:
         purpose: str,
         workspace_ref: str,
     ) -> RuntimeOutcome:
-        if self.runtime.config.default_adapter != "mock":
+        with self.session_factory() as database:
+            run_record = database.get(InboxRunRecord, run_id)
+            if run_record is None:
+                raise InboxServiceError(
+                    404, "INBOX_RUN_NOT_FOUND", "inbox run not found"
+                )
+            adapter = run_record.cli
+            environment = run_record.environment
+            model_id = run_record.model
+        if adapter != "mock":
             message = (
                 "This controlled inbox purpose currently requires the Mock "
                 "adapter; real CLI tool restriction is not verified."
@@ -1270,9 +1484,10 @@ class InboxService:
         request = RunRequest(
             goal=goal,
             workspace=workspace,
-            adapter=self.runtime.config.default_adapter,
-            environment=self.runtime.config.default_environment,
+            adapter=adapter,
+            environment=environment,
             timeout_seconds=self.runtime.config.default_timeout_seconds,
+            model_id=model_id,
             allowed_tools=(),
             runtime_options={"inbox_mode": purpose},
             request_id=f"inbox-{run_id}",
@@ -1283,6 +1498,11 @@ class InboxService:
         event_bytes = 0
         sequence = 1
         cleanup_confirmed = True
+        rules, _rule_version = await asyncio.to_thread(
+            self.cost_audit.policy_for_company,
+            self.company_id or "",
+        )
+        display_buffer = SensitiveSegmentBuffer(rules=rules)
         try:
             try:
                 handle = await self.runtime.submit(request)
@@ -1320,7 +1540,7 @@ class InboxService:
                             usage,
                         )
                 elif event.type == RunEventType.OUTPUT:
-                    text = _safe_text(event.content or "", 4096)
+                    text = (event.content or "").replace("\x00", "")
                     clipped, truncated = _clip_utf8(
                         text,
                         max(
@@ -1333,16 +1553,17 @@ class InboxService:
                         -self.settings.inbox_result_max_bytes :
                     ]
                     event_bytes += len(clipped.encode("utf-8"))
-                    await asyncio.to_thread(
-                        self._record_run_event_sync,
-                        run_id,
-                        sequence,
-                        "output",
-                        clipped,
-                        truncated,
-                        event.timestamp,
-                    )
-                    sequence += 1
+                    for segment in display_buffer.feed(clipped):
+                        await asyncio.to_thread(
+                            self._record_run_event_sync,
+                            run_id,
+                            sequence,
+                            "output",
+                            segment,
+                            truncated,
+                            event.timestamp,
+                        )
+                        sequence += 1
                 elif event.type == RunEventType.FINISHED:
                     if isinstance(event.content, str):
                         output = event.content
@@ -1350,6 +1571,17 @@ class InboxService:
                     if isinstance(raw, dict):
                         usage.merge(raw, authoritative=True)
             result = await handle.wait()
+            for segment in display_buffer.flush():
+                await asyncio.to_thread(
+                    self._record_run_event_sync,
+                    run_id,
+                    sequence,
+                    "output",
+                    segment,
+                    False,
+                    result.ended_at,
+                )
+                sequence += 1
             try:
                 await handle.release()
             except Exception:
@@ -1363,7 +1595,10 @@ class InboxService:
             )
             return RuntimeOutcome(
                 result=result,
-                result_text=result.result_text or output,
+                result_text=redact_text(
+                    result.result_text or output,
+                    limit=self.settings.inbox_result_max_bytes,
+                ),
                 cleanup_confirmed=cleanup_confirmed,
                 error_code=(
                     _safe_code(result.error.code)
@@ -1395,6 +1630,8 @@ class InboxService:
                 run_id,
                 "inbox_runtime_failed",
                 "Controlled inbox runtime failed.",
+                cleanup_confirmed,
+                handle is not None,
             )
             return RuntimeOutcome(
                 result=None,
@@ -1540,9 +1777,48 @@ class InboxService:
                 else None
             )
             run.updated_at = now
+            values = usage.to_dict(run.cli, run.model)
+            self.cost_audit.settle_run_sync(
+                database,
+                company_id=(
+                    run.company_id or self.company_id or ""
+                ),
+                run_kind=run.purpose,
+                platform_run_id=run.id,
+                usage=values,
+                cli_id=run.cli,
+                selected_model=run.model or run.cli,
+                runtime_run_id=run.runtime_ref,
+                session_ref=None,
+                started=run.started_at is not None,
+                cleanup_confirmed=cleanup_confirmed,
+                request_id=f"inbox-{run.id}",
+            )
+            self.cost_audit.append_audit_sync(
+                database,
+                company_id=(
+                    run.company_id or self.company_id or ""
+                ),
+                actor_id=run.owner_identity,
+                action="inbox.run.terminal",
+                resource_type="inbox_run",
+                resource_id=run.id,
+                result_category=result.status.value,
+                request_id=f"inbox-{run.id}",
+                metadata={
+                    "batch_id": run.batch_id,
+                    "action_id": run.action_id,
+                    "purpose": run.purpose,
+                },
+            )
 
     def _finish_unstarted_run_sync(
-        self, run_id: str, code: str, message: str
+        self,
+        run_id: str,
+        code: str,
+        message: str,
+        cleanup_confirmed: bool = True,
+        started: bool = False,
     ) -> None:
         now = self._now_naive
         with self.session_factory.begin() as database:
@@ -1555,10 +1831,26 @@ class InboxService:
                 return
             run.status = "failed"
             run.finished_at = now
-            run.cleanup_confirmed = True
+            run.cleanup_confirmed = cleanup_confirmed
             run.error_code = code
             run.error_message = message
             run.updated_at = now
+            self.cost_audit.settle_run_sync(
+                database,
+                company_id=(
+                    run.company_id or self.company_id or ""
+                ),
+                run_kind=run.purpose,
+                platform_run_id=run.id,
+                usage=None,
+                cli_id=run.cli,
+                selected_model=run.model or run.cli,
+                runtime_run_id=run.runtime_ref,
+                session_ref=None,
+                started=started,
+                cleanup_confirmed=cleanup_confirmed,
+                request_id=f"inbox-{run.id}",
+            )
 
     def _fail_batch_from_outcome_sync(
         self,
@@ -3253,6 +3545,11 @@ class InboxService:
     ) -> bool:
         if not self.settings.inbox_advance_mock_clarification_enabled:
             return False
+        if (
+            self._admission_retry_at is not None
+            and self._now_naive < self._admission_retry_at
+        ):
+            return False
         if self._background_active:
             return False
         if self.tasks.active_count >= self.runtime.config.max_concurrency:
@@ -3410,6 +3707,27 @@ class InboxService:
             ) or 0
             if request_attempts >= 1:
                 return None
+            run_id = str(uuid.uuid4())
+            try:
+                admission = self.cost_audit.admit_run_sync(
+                    database,
+                    company_id=self.company_id or "",
+                    user_id=self.identity,
+                    run_kind="inbox_advancement",
+                    platform_run_id=run_id,
+                    task_type="inbox_advancement",
+                    adapter=self.runtime.config.default_adapter,
+                    environment=self.runtime.config.default_environment,
+                    data_scope="internal",
+                    request_id=f"inbox-{run_id}",
+                    related_task_id=candidate["task_id"],
+                )
+            except CostAuditError as exc:
+                if exc.code == "TOKEN_QUOTA_EXCEEDED":
+                    self._admission_retry_at = now + timedelta(
+                        seconds=60
+                    )
+                return None
             action = InboxActionRecord(
                 id=str(uuid.uuid4()),
                 company_id=self.company_id,
@@ -3437,13 +3755,19 @@ class InboxService:
             daily.advancement_attempts += 1
             daily.updated_at = now
             database.flush()
-            return {**candidate, "action_id": action.id}
+            return {
+                **candidate,
+                "action_id": action.id,
+                "run_id": run_id,
+                "cli_id": admission.cli_id,
+                "model_id": admission.model_id,
+            }
 
     def _insert_advancement_run_sync(
         self, reservation: dict[str, Any]
     ) -> str:
         now = self._now_naive
-        run_id = str(uuid.uuid4())
+        run_id = str(reservation["run_id"])
         with self.session_factory.begin() as database:
             action = database.scalar(
                 select(InboxActionRecord)
@@ -3474,8 +3798,8 @@ class InboxService:
                     action_id=action.id,
                     attempt_no=attempt_no,
                     runtime_ref=None,
-                    cli=self.runtime.config.default_adapter,
-                    model=None,
+                    cli=reservation["cli_id"],
+                    model=reservation["model_id"],
                     environment=self.runtime.config.default_environment,
                     status="starting",
                     started_at=None,

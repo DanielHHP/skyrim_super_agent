@@ -1,8 +1,60 @@
 # 验收报告
 
 初次验收：2026-12-07（第 13 节）；2026-12-08 补充统一任务草案；
-2026-12-09 补充第 14 节身份、协作与项目；
+2026-12-09 补充第 14 节身份、协作与项目、第 15 节成本优化与审计；
 历史记录保留原验收日期
+
+## 第 15 节：成本优化与审计
+
+### 自动化结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Python 编译 | `uv run python -m compileall -q app migrations tests` | 通过 |
+| Alembic 一致性 | `uv run alembic check` | `No new upgrade operations detected.` |
+| 主库迁移 | `uv run alembic upgrade head` | 通过，`0012 (head)` |
+| 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过 |
+| 后端完整测试 | `uv run pytest -q` | `134 passed, 2 skipped`；跳过项为显式 Docker 集成 |
+| 第 15 节专项测试 | `uv run pytest -q tests/test_cost_audit_api.py` | 7 passed |
+| 前端测试 | `npm test` | 23 passed |
+| 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
+| Compose 配置 | `docker compose config --quiet` | 通过 |
+| 代码格式检查 | `git diff --check` | 通过 |
+
+### 已验证行为
+
+- Chat、Task、Inbox Analysis/Advancement 在启动 Runtime 前使用同一路由与
+  配额预留服务；Automation/MCP 创建的 Task 复用原 Task 领取入口；
+- 默认 Mock 候选按标准档规则选择；管理员可创建经济/标准/高能力候选、追加
+  CNY 等币种价格版本并修改规则，新运行保存选择快照和排除原因；
+- `mock/mock-standard` 的 Chat 实际结算为 `input=12 + output=34 = 46` Token，
+  来源保持 `mock_test_data`，费用没有价格时为 `null`；
+- 经济档 Mock 使用 CNY 价格后，`12×2 + 34×3` 每百万 Token 的估算为
+  `CNY 0.000126`，价格版本写入运行快照；
+- 两个竞争预留共享同一不足余额时至多一个成功；同一运行键重复准入不重复
+  预留；
+- Chat 额度不足返回 `TOKEN_QUOTA_EXCEEDED`，消息和 Chat Run 均为零；Task
+  保持 `queued` 且 `run=null`；恢复额度后通知调度器重新检查；
+- 人工核对使用版本和幂等键只结算一次；未知预留不会自动释放为 0；人工总量
+  以 `manual_reconciled` 来源进入统一用量；
+- 虚构 `password = secret-test-value` 在 Chat 提交时返回 `SENSITIVE_INPUT`，
+  Runtime 未启动，消息/运行未落库，响应和审计摘要均不含原文；
+- 跨两个 Chunk 拆分的虚构 `sk-...` 被完整段缓冲识别并整体脱敏；
+- 员工成本页只读取本人账期/有权用量；管理设置、候选、规则、员工额度、
+  异常结算和脱敏审计均有后端管理员权限检查；
+- 第 07～14 节 Chat、Task、Automation、MCP、Connector、Agent、Inbox、
+  身份/协作/项目回归通过。
+
+### 验证边界
+
+- 全部新增端到端路径使用 Mock Runtime；本轮没有执行真实 Codex 付费调用，
+  因此不声称真实模型、厂商价格或真实账单已核验。
+- 当前 Codex JSON 协议没有单独返回附带模型分量；数据表支持分项，但不会
+  把请求模型伪造为实际报告模型，单主模型记录为 `requested_only`。
+- 敏感检查覆盖受控文本和跨分片输出，不覆盖 CLI 私有文件、任意编码、网络
+  响应正文或模型内部推理，不宣称全面防泄漏。
+- 未实现模型判断路由、自动升档重放、供应商账单对账、分布式额度租约和
+  经期内修改时区后的重叠账期迁移。
 
 ## 第 14 节：身份、协作、项目与安全边界
 
@@ -55,7 +107,8 @@
   默认没有 Docker 执行能力；不能把本机 Runtime 契约测试说成 Compose 容器
   内协作隔离已通过；
 - Docker 共享宿主内核，只提供容器资源与挂载边界，不宣称企业级强隔离；
-- 没有真实外部 Inbox 渠道、项目 SuperAgent 自主建 Agent、自动成本预算；
+- 没有真实外部 Inbox 渠道、项目 SuperAgent 自主建 Agent；公司默认额度和
+  员工 Token 配额已在第 15 节实现，但第 14 节验收时尚未包含该能力；
 - 当前仍是单后端进程内的 Task 调度/Watchdog，不支持多机撤权和接管。
 
 ## 第 13 节：Inbox、事件队列与任务 AI 执行
@@ -182,7 +235,7 @@
 - 可选 Docker Runtime 集成测试仍按 `RUN_DOCKER_TESTS=1` 显式开启，本轮跳过。
 - Skill 被准备为工作区文本，不执行其中命令，也不证明真实模型遵循。
 - Local 无隔离，Docker 仅提供容器边界；账号、企业 SSO、多机 Worker、
-  自动长期记忆、复杂多 Agent 编排和智能模型路由仍未实现。
+  自动长期记忆、复杂多 Agent 编排和模型判断路由仍未实现。
 
 ## 第 10 节：平台 MCP、任务草案与 Skill
 

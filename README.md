@@ -8,7 +8,8 @@ SuperAgent 的企业 AI 协作工作台，当前完成课程第 05 节初始化�
 第 13 节增加受控 Inbox、固定事件批次、结构化建议、人工确认建 Task、
 真实状态跟踪和默认关闭的 Mock 澄清推进；第 14 节增加企业账号登录、
 公司隔离、普通 Agent 两步共享、项目成员/资料、项目 Task、撤权和受控
-协作工作区：
+协作工作区；第 15 节增加确定性模型规则路由、员工月度 Token 配额、
+敏感输入拦截、统一用量归因、价格快照和脱敏操作审计：
 
 ```text
 浏览器 -> React/Vite（开发）或 Nginx（Compose） -> FastAPI -> MySQL
@@ -21,6 +22,8 @@ SuperAgent -> prepare_agent -> 员工确认 -> create_agent -> Agent + 首个 Se
 Inbox Mock 来源 -> 去重/过滤/等待窗口 -> 固定 Batch -> 独立 Mock Runtime
              -> Proposal -> 员工确认 -> 原 Task 调度与 Harness
 Task 状态 -> Inbox Tracking -> 工作项；受控 Mock 澄清策略 -> 原 Task Run 续跑
+准入 -> 敏感检查 -> 规则路由 -> Runtime 槽位 -> 短事务权限复核/配额预留
+     -> Runtime -> 终态用量归一 -> 唯一结算 -> 路由/用量/审计查询
 ```
 
 工作台已提供真实会话创建、消息保存、流式回复、停止和刷新历史。会话、消息、
@@ -96,7 +99,7 @@ Session。新 Session 明确不自动继承其他 Session 的对话或 CLI 上�
 会返回 `409/DRAFT_STALE`，需要重新提案。Task 已创建后，后续编辑 Agent 不
 改变快照；执行前仍复核当前 Skill/Connector 权限，撤权会阻止启动。
 
-本次未实现账号与企业 SSO、自动长期记忆、复杂多 Agent 编排、智能模型路由、
+本次未实现账号与企业 SSO、自动长期记忆、复杂多 Agent 编排、模型判断路由、
 多机调度、自动发布，也不声称真实模型一定遵循 Skill。Mock 只证明控制面和
 MCP 协议。
 
@@ -195,6 +198,58 @@ RUN_DOCKER_TESTS=1 uv run pytest -q \
   tests/test_runtime_docker.py \
   tests/test_auth_collaboration_api.py::test_project_task_uses_verified_docker_environment
 ```
+
+## 成本优化与审计（第 15 节）
+
+迁移到 `0012` 后，`#/cost` 提供员工额度与个人用量、管理员候选模型/价格
+版本、规则路由、员工额度、异常预留核对和脱敏审计。路由只使用确定性规则和
+管理员排序，不调用模型判断任务难度；价格只用于带币种和版本快照的估算，
+Token 才是本课月度额度单位。
+
+每次 Chat、Task、Inbox 分析或需要 CLI 的 Inbox 推进在启动 Runtime 前，
+先由同一准入服务完成敏感检查、候选筛选、规则快照、共享 Runtime 容量检查和
+账期配额预留。Chat 额度不足时新消息和 Run 不落库；Task 保持 `queued` 且
+不创建新的 Task Run；Inbox 不领取新 Batch。终态可信用量按
+`(company_id, run_kind, platform_run_id)` 唯一结算，实际用量超过预留时照实
+记账并阻止后续新运行。
+
+默认公司策略为不限量，教学预留值分别是：
+
+| 运行类型 | 默认预留 Token |
+| --- | ---: |
+| Chat | 4,000 |
+| Task | 20,000 |
+| Inbox 分析 | 4,000 |
+| Inbox 推进 | 4,000 |
+
+迁移会为公司建立一个启用的 `mock/mock-standard` 候选、一个停用的
+`codex/codex-default` 候选和六类标准档路由规则。Mock 用量和零费用不会被
+标记为真实厂商数据；未配置价格时费用保持未知，不用零代替。
+
+| 方法与路径 | 功能 |
+| --- | --- |
+| `GET /api/v1/cost/quota` | 本人当前 Token 账期、预留、已结算和未知数量 |
+| `GET /api/v1/cost/usage` | 按权限查询个人或公司用量汇总 |
+| `GET/PUT /api/v1/admin/cost/settings` | 公司时区、默认额度与各运行预留 |
+| `GET/POST /api/v1/admin/cost/models` | 候选模型列表与创建 |
+| `PATCH /api/v1/admin/cost/models/{id}` | 启停、档位、顺序和兼容范围 |
+| `POST /api/v1/admin/cost/models/{id}/prices` | 追加不可覆盖的价格版本 |
+| `GET/PUT /api/v1/admin/cost/rules/{task_type}` | 查询和更新规则路由 |
+| `GET/PUT /api/v1/admin/cost/sensitive-policy` | 查询和更新敏感规则版本 |
+| `GET/PUT /api/v1/admin/cost/quotas/{user_id}` | 查询或设置员工月度额度 |
+| `GET /api/v1/admin/cost/reservations` | 查询预留和异常记录 |
+| `POST .../reservations/{id}/resolve` | 有依据地结算或释放预留 |
+| `GET /api/v1/admin/cost/audit` | 分页查询脱敏审计摘要 |
+
+敏感规则至少覆盖 password/token/api_key 赋值和 `sk-` 等固定前缀密钥。
+Chat、Task、Automation、MCP 共用服务端检查；已保存的 Task/Inbox/Skill 资料
+在组装 Runtime 输入前再次检查。SSE 输出按完整逻辑段缓冲并脱敏，没有可信
+结束标记时等待最终回复，单个文本段超过 64 KiB 时隐藏整段。该检查不覆盖
+CLI 私有文件、任意编码或未暴露的内部推理，也不能宣称全面防泄漏。
+
+历史 Chat/Task/Inbox 数据保留原表和原 ID。新统一账本只记录有证据可归一的
+新运行；无法可靠恢复的历史金额、模型和责任人保持未知。当前 Codex 协议
+没有单独报告附带模型分量，数据表已预留分项结构，但不会伪造分项。
 
 ## Inbox 与事件队列（第 13 节）
 

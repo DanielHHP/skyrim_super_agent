@@ -2,13 +2,16 @@ import json
 import logging
 import time
 import uuid
+import asyncio
 
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.security.context import (
     reset_current_principal,
+    reset_current_request_id,
     set_current_principal,
+    set_current_request_id,
 )
 
 access_log = logging.getLogger("superagent.access")
@@ -34,6 +37,7 @@ class RequestContextMiddleware:
         status_code = 500
         response_started = False
         principal_token = None
+        request_id_token = set_current_request_id(request_id)
 
         async def send_with_request_id(message: Message) -> None:
             nonlocal status_code, response_started
@@ -110,6 +114,7 @@ class RequestContextMiddleware:
         finally:
             if principal_token is not None:
                 reset_current_principal(principal_token)
+            reset_current_request_id(request_id_token)
             access_log.info(
                 "request",
                 extra={
@@ -160,7 +165,16 @@ class RequestContextMiddleware:
         try:
             principal = service.validate_session(token)
         except SQLAlchemyError:
-            return self._auth_error(scope, 503, "AUTH_UNAVAILABLE")
+            # Background workers can briefly hold database rows while they
+            # commit a terminal run. One bounded retry keeps a read-only
+            # identity check from surfacing that transient contention.
+            await asyncio.sleep(0.03)
+            try:
+                principal = service.validate_session(token)
+            except SQLAlchemyError:
+                return self._auth_error(
+                    scope, 503, "AUTH_UNAVAILABLE"
+                )
         if principal is None:
             return self._auth_error(
                 scope, 401, "AUTHENTICATION_REQUIRED"

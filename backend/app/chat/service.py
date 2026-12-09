@@ -26,6 +26,8 @@ from app.collaboration.access import require_agent_access
 from app.collaboration.errors import CollaborationError
 from app.connectors.service import ConnectorService, PreparedConnectorRun
 from app.core.config import Settings
+from app.cost_audit.errors import CostAuditError
+from app.cost_audit.service import CostAuditService
 from app.db.models import (
     ChatCliSessionRecord,
     ChatMessageRecord,
@@ -59,6 +61,7 @@ from app.runtime.models import (
     utc_now,
 )
 from app.security.context import current_actor, current_company
+from app.security.sensitive import SensitiveSegmentBuffer, redact_text
 
 chat_log = logging.getLogger("superagent.chat")
 
@@ -136,10 +139,13 @@ class UsageAccumulator:
     source: str | None = None
     cost: float | None = None
     cost_source: str | None = None
+    is_cumulative: bool | None = None
     _last_raw: dict[str, Any] | None = None
 
     def merge(self, raw: dict[str, Any], *, authoritative: bool = False) -> None:
         cumulative = raw.get("is_cumulative") is True
+        if isinstance(raw.get("is_cumulative"), bool):
+            self.is_cumulative = raw["is_cumulative"]
         if authoritative and (
             cumulative or self._last_raw == raw
         ):
@@ -211,6 +217,7 @@ class UsageAccumulator:
             self.source,
             self.cost,
             self.cost_source,
+            self.is_cumulative,
         )
         if all(value is None for value in values):
             return None
@@ -223,6 +230,7 @@ class UsageAccumulator:
             "cost": self.cost,
             "currency": "USD" if self.cost is not None else None,
             "cost_source": self.cost_source,
+            "is_cumulative": self.is_cumulative,
         }
 
 
@@ -270,6 +278,7 @@ class _RunTracker:
     started: bool = False
     final_content: str | None = None
     started_at: datetime | None = None
+    display_buffer: SensitiveSegmentBuffer | None = None
 
 
 class ChatService:
@@ -284,6 +293,7 @@ class ChatService:
         mcp_platform: McpPlatform,
         connectors: ConnectorService,
         agents: AgentService,
+        cost_audit: CostAuditService,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
@@ -291,6 +301,7 @@ class ChatService:
         self.mcp_platform = mcp_platform
         self.connectors = connectors
         self.agents = agents
+        self.cost_audit = cost_audit
         self.mcp_grants: McpGrantService = mcp_platform.grants
         self.default_identity = settings.chat_identity.strip()
         positive = {
@@ -602,6 +613,18 @@ class ChatService:
             raise ChatServiceError(
                 422, "MESSAGE_TOO_LONG", "message exceeds the configured limit"
             )
+        await asyncio.to_thread(self._load_session_sync, session_id)
+        await asyncio.to_thread(
+            self.cost_audit.validate_input,
+            normalized,
+            company_id=self.company_id,
+            actor_id=self.identity,
+            code="SENSITIVE_INPUT",
+            request_id=request_id,
+            resource_type="chat_message",
+            resource_id=session_id,
+            affected_length=len(normalized),
+        )
         await self._retry_failed_saves()
         with self._save_failures_lock:
             if session_id in self._save_failures:
@@ -730,10 +753,19 @@ class ChatService:
         reserved: ReservedChatRun,
         state: RunDisplayState,
     ) -> None:
+        rules, _rule_version = (
+            await asyncio.to_thread(
+                self.cost_audit.policy_for_company,
+                self.company_id,
+            )
+            if self.company_id
+            else ({}, "sensitive-v1")
+        )
         tracker = _RunTracker(
             session_id=reserved.session_id,
             run_id=reserved.run_id,
             state=state,
+            display_buffer=SensitiveSegmentBuffer(rules=rules),
         )
         result: RunResult | None = None
         snapshot: FinalSnapshot | None = None
@@ -779,6 +811,42 @@ class ChatService:
                 goal = await asyncio.to_thread(
                     self._goal_with_shared_history_sync, reserved
                 )
+            runtime_values = [
+                goal,
+                str(agent_snapshot.get("role_description") or "")
+                if isinstance(agent_snapshot, dict)
+                else "",
+                str(agent_snapshot.get("personality") or "")
+                if isinstance(agent_snapshot, dict)
+                else "",
+            ]
+            if materials is not None:
+                runtime_values.extend(materials.context_materials)
+            try:
+                await asyncio.to_thread(
+                    self.cost_audit.validate_runtime_inputs,
+                    runtime_values,
+                    company_id=(
+                        current_company()
+                        or reserved.config_snapshot.get("company_id")
+                    ),
+                    actor_id=self.identity,
+                    request_id=reserved.request_id,
+                    resource_type="chat_run",
+                    resource_id=reserved.run_id,
+                )
+            except CostAuditError as exc:
+                tracker.error_code = exc.code
+                tracker.error_message = exc.message
+                self._publish_chat_event(
+                    tracker,
+                    "error",
+                    {
+                        "code": tracker.error_code,
+                        "message": tracker.error_message,
+                    },
+                )
+                raise
             request = RunRequest(
                 goal=goal,
                 workspace=reserved.workspace,
@@ -1029,6 +1097,7 @@ class ChatService:
         tracker: _RunTracker,
         snapshot: FinalSnapshot,
     ) -> None:
+        self._flush_display_output(tracker)
         saved = await self._save_with_retries(snapshot)
         if not saved:
             with self._save_failures_lock:
@@ -1138,7 +1207,7 @@ class ChatService:
         text: str,
         runtime_truncated: bool,
     ) -> None:
-        text = self._sanitize_text(text)
+        text = text.replace("\x00", "")
         if runtime_truncated:
             tracker.truncated = True
         if not text:
@@ -1163,20 +1232,40 @@ class ChatService:
         encoded = text.encode("utf-8")
         if len(encoded) <= remaining:
             tracker.output += text
+            display_text = text
+        else:
+            display_text = encoded[:remaining].decode(
+                "utf-8", errors="ignore"
+            )
+            tracker.output += display_text
+            tracker.truncated = True
+        if tracker.display_buffer is not None:
+            for segment in tracker.display_buffer.feed(display_text):
+                self._publish_chat_event(
+                    tracker,
+                    "output",
+                    {
+                        "text": segment,
+                        "truncated": (
+                            runtime_truncated or tracker.truncated
+                        ),
+                    },
+                )
+            if tracker.display_buffer.hidden:
+                tracker.truncated = True
+
+    def _flush_display_output(self, tracker: _RunTracker) -> None:
+        if tracker.display_buffer is None:
+            return
+        for segment in tracker.display_buffer.flush():
             self._publish_chat_event(
                 tracker,
                 "output",
-                {"text": text, "truncated": runtime_truncated},
+                {
+                    "text": segment,
+                    "truncated": tracker.truncated,
+                },
             )
-            return
-        clipped = encoded[:remaining].decode("utf-8", errors="ignore")
-        tracker.output += clipped
-        tracker.truncated = True
-        self._publish_chat_event(
-            tracker,
-            "output",
-            {"text": clipped, "truncated": True},
-        )
 
     def _snapshot_from_result(
         self,
@@ -1243,20 +1332,7 @@ class ChatService:
 
     @staticmethod
     def _sanitize_text(value: str) -> str:
-        sanitized = value.replace("\x00", "")
-        sanitized = re.sub(
-            r"(?i)(api[_-]?key|token|authorization)\s*[=:]\s*\S+",
-            r"\1=[REDACTED]",
-            sanitized,
-        )
-        sanitized = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", sanitized)
-        sanitized = re.sub(
-            r"(?<![A-Za-z0-9])/(?:Users|home|tmp|private|var|opt|app|root)"
-            r"(?:/[^\s:;,'\"\]\[(){}]+)*",
-            "[PATH]",
-            sanitized,
-        )
-        return sanitized
+        return redact_text(value)
 
     def _list_sessions_sync(
         self,
@@ -1373,6 +1449,24 @@ class ChatService:
                 message,
                 usage.get(message.run_id),
                 save_failed_run_id=save_failed_run_id,
+                route=(
+                    self.cost_audit.route_detail(
+                        session.company_id or self.company_id or "",
+                        "chat",
+                        message.run_id,
+                    )
+                    if message.role == "assistant"
+                    else None
+                ),
+                normalized_usage=(
+                    self.cost_audit.run_usage_detail(
+                        session.company_id or self.company_id or "",
+                        "chat",
+                        message.run_id,
+                    )
+                    if message.role == "assistant"
+                    else None
+                ),
             )
             for message in messages
         ]
@@ -1718,6 +1812,7 @@ class ChatService:
                 "agent": agent_snapshot,
             }
             stored_config = session.config_snapshot or {}
+            admission = None
             if conflict is not None:
                 pass
             elif session.status != "idle":
@@ -1769,15 +1864,10 @@ class ChatService:
                     "SESSION_NOT_CURRENT",
                     "select this Session again before continuing",
                 )
-            elif any(
-                stored_config.get(key) != current_config.get(key)
-                for key in (
-                    "agent_id",
-                    "adapter",
-                    "environment",
-                    "model_id",
-                )
-            ):
+            elif stored_config.get("agent_id") not in {
+                None,
+                current_config["agent_id"],
+            }:
                 session.status = "blocked"
                 session.block_reason = (
                     "The server Agent configuration changed for this chat."
@@ -1799,6 +1889,73 @@ class ChatService:
                     "WORKSPACE_UNAVAILABLE",
                     "the chat workspace is unavailable",
                 )
+
+            if conflict is None:
+                requested_model = (
+                    current_config["model_id"]
+                    if agent.model_mode == "pinned"
+                    else None
+                )
+                previous_cli = stored_config.get("adapter")
+                previous_model = stored_config.get("model_id")
+                admission = self.cost_audit.admit_run_sync(
+                    database,
+                    company_id=(
+                        session.company_id or self.company_id or ""
+                    ),
+                    user_id=self.identity,
+                    run_kind="chat",
+                    platform_run_id=run_id,
+                    task_type="chat",
+                    adapter=str(current_config["adapter"] or ""),
+                    environment=str(
+                        current_config["environment"] or ""
+                    ),
+                    requested_model=requested_model,
+                    data_scope="internal",
+                    previous_cli=previous_cli,
+                    previous_model=previous_model,
+                    request_id=request_id,
+                    agent_id=agent.id,
+                    project_id=session.project_id,
+                )
+                current_config["adapter"] = admission.cli_id
+                current_config["model_id"] = admission.model_id
+                current_config["routing"] = admission.config()
+                config_keys = (
+                    "agent_id",
+                    "adapter",
+                    "environment",
+                    "model_id",
+                )
+                config_changed = any(
+                    stored_config.get(key) is not None
+                    and stored_config.get(key) != current_config.get(key)
+                    for key in config_keys
+                )
+                if config_changed and (
+                    stored_config.get("adapter") != current_config["adapter"]
+                    or stored_config.get("model_id")
+                    != current_config["model_id"]
+                ):
+                    conflict = ChatServiceError(
+                        409,
+                        "SESSION_REBIND_REQUIRED",
+                        "the selected CLI or model changed; create a new platform session",
+                    )
+                elif (
+                    stored_config.get("environment") is not None
+                    and stored_config.get("environment")
+                    != current_config["environment"]
+                ):
+                    conflict = ChatServiceError(
+                        409,
+                        "SESSION_CONFIG_CHANGED",
+                        "this chat cannot continue with a different environment",
+                    )
+                if conflict is not None:
+                    session.status = "blocked"
+                    session.block_reason = conflict.message
 
             if conflict is None:
                 cli_link = database.scalar(
@@ -1900,6 +2057,9 @@ class ChatService:
                         else "discussion"
                     )
                     run_snapshot = {
+                        "company_id": (
+                            session.company_id or self.company_id
+                        ),
                         "agent_id": agent.id,
                         "agent_kind": agent.kind,
                         "agent_revision": agent.agent_revision,
@@ -1909,6 +2069,7 @@ class ChatService:
                         "execution_config_ref": (
                             current_config["execution_config_ref"]
                         ),
+                        "routing": current_config["routing"],
                         "agent": agent_snapshot,
                         "workspace_ref": session.workspace_ref,
                         "interaction": interaction,
@@ -1942,9 +2103,38 @@ class ChatService:
                     database.add_all(
                         [user_message, assistant_message, run]
                     )
+                    self.cost_audit.append_audit_sync(
+                        database,
+                        company_id=(
+                            session.company_id or self.company_id or ""
+                        ),
+                        actor_id=self.identity,
+                        action="chat.submit",
+                        resource_type="chat_run",
+                        resource_id=run_id,
+                        result_category="accepted",
+                        request_id=request_id,
+                        metadata={
+                            "session_id": session_id,
+                            "adapter": current_config["adapter"],
+                            "model": current_config["model_id"],
+                            "interaction": interaction,
+                        },
+                    )
                     session.current_run_id = run_id
                     session.status = "running"
                     session.block_reason = None
+                    session.config_snapshot = {
+                        "agent_id": agent.id,
+                        "agent_revision": agent.agent_revision,
+                        "adapter": current_config["adapter"],
+                        "environment": current_config["environment"],
+                        "model_id": current_config["model_id"],
+                        "execution_config_ref": (
+                            current_config["execution_config_ref"]
+                        ),
+                        "agent": agent_snapshot,
+                    }
                     session.updated_at = now
                     if session.title == DEFAULT_SESSION_TITLE:
                         session.title = (
@@ -2052,6 +2242,7 @@ class ChatService:
             if session is None or run is None or message is None:
                 raise RuntimeError("chat persistence target is missing")
 
+            first_terminal_commit = run.ended_at is None
             message.content = snapshot.content
             message.status = snapshot.status
             message.truncated = snapshot.truncated
@@ -2066,6 +2257,43 @@ class ChatService:
             run.error_message = snapshot.error_message
             run.cleanup_confirmed = snapshot.cleanup_confirmed
             run.updated_at = _utc_naive()
+            company_id = session.company_id or self.company_id or ""
+            self.cost_audit.settle_run_sync(
+                database,
+                company_id=company_id,
+                run_kind="chat",
+                platform_run_id=snapshot.run_id,
+                usage=snapshot.usage,
+                cli_id=snapshot.adapter,
+                selected_model=(
+                    snapshot.model_id or snapshot.adapter
+                ),
+                runtime_run_id=snapshot.runtime_run_id,
+                session_ref=snapshot.cli_session_id,
+                started=snapshot.started,
+                cleanup_confirmed=snapshot.cleanup_confirmed,
+                agent_id=(
+                    (run.config_snapshot or {}).get("agent_id")
+                ),
+                project_id=session.project_id,
+                request_id=(
+                    (run.config_snapshot or {}).get("request_id")
+                ),
+            )
+            if first_terminal_commit:
+                self.cost_audit.append_audit_sync(
+                    database,
+                    company_id=company_id,
+                    actor_id=session.owner_identity,
+                    action="chat.terminal",
+                    resource_type="chat_run",
+                    resource_id=snapshot.run_id,
+                    result_category=snapshot.status,
+                    metadata={
+                        "session_id": snapshot.session_id,
+                        "error_code": snapshot.error_code,
+                    },
+                )
 
             if snapshot.usage is not None:
                 usage = database.scalar(
@@ -2175,6 +2403,16 @@ class ChatService:
                     .with_for_update()
                 )
                 if session is not None:
+                    self.cost_audit.mark_unknown_sync(
+                        database,
+                        company_id=(
+                            session.company_id or self.company_id or ""
+                        ),
+                        run_kind="chat",
+                        platform_run_id=run.id,
+                        reason="chat_run_interrupted_after_restart",
+                    )
+                if session is not None:
                     session.status = "blocked"
                     session.block_reason = (
                         "The service restarted while this chat was running. "
@@ -2253,6 +2491,8 @@ class ChatService:
         usage: ChatUsageRecord | None,
         *,
         save_failed_run_id: str | None,
+        route: dict[str, Any] | None = None,
+        normalized_usage: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         status = message.status
         error = (
@@ -2284,6 +2524,8 @@ class ChatService:
             "usage": self._usage_payload(usage)
             if message.role == "assistant"
             else None,
+            "normalized_usage": normalized_usage,
+            "route": route,
             "created_at": _iso_utc(message.created_at),
         }
 

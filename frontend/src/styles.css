@@ -287,6 +287,147 @@
   }
 }
 
+.cost-page {
+  display: grid;
+  gap: 18px;
+}
+
+.cost-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.cost-stat {
+  display: grid;
+  gap: 5px;
+}
+
+.cost-stat > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.cost-stat strong {
+  font-size: clamp(24px, 3vw, 34px);
+  letter-spacing: -0.04em;
+}
+
+.cost-stat small,
+.cost-footnote {
+  color: var(--muted);
+}
+
+.cost-form-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 18px;
+}
+
+.cost-form-split > form {
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.cost-form-split h3 {
+  margin: 0;
+}
+
+.cost-inline-fields {
+  display: flex;
+  gap: 8px;
+}
+
+.cost-inline-fields input {
+  min-width: 0;
+}
+
+.cost-rule-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cost-rule-card {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.cost-rule-card small {
+  color: var(--muted);
+}
+
+.cost-actions {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.link-button {
+  padding: 0;
+  color: var(--accent);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.cost-audit-list {
+  display: grid;
+  gap: 8px;
+}
+
+.cost-audit-list article {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.cost-audit-list article > div {
+  display: grid;
+  gap: 3px;
+}
+
+.cost-audit-list small,
+.cost-audit-list code {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+  .cost-stat-grid,
+  .cost-rule-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .cost-stat-grid,
+  .cost-rule-grid,
+  .cost-form-split {
+    grid-template-columns: 1fr;
+  }
+
+  .cost-audit-list article {
+    display: grid;
+  }
+}
+
 * {
   box-sizing: border-box;
 }

@@ -1096,17 +1096,19 @@ function ArtifactPanel({
 
 function UsagePanel({ detail }: { detail: TaskDetail }) {
   const usage = detail.run?.usage;
+  const normalized = detail.normalized_usage;
+  const routing = detail.routing;
   return (
     <div className="task-prose">
       <h2>模型用量</h2>
       <dl className="usage-grid">
         <div>
           <dt>输入 Token</dt>
-          <dd>{usage?.input_tokens ?? "—"}</dd>
+          <dd>{normalized?.input_tokens ?? usage?.input_tokens ?? "—"}</dd>
         </div>
         <div>
           <dt>输出 Token</dt>
-          <dd>{usage?.output_tokens ?? "—"}</dd>
+          <dd>{normalized?.output_tokens ?? usage?.output_tokens ?? "—"}</dd>
         </div>
         <div>
           <dt>缓存读取</dt>
@@ -1117,24 +1119,52 @@ function UsagePanel({ detail }: { detail: TaskDetail }) {
           <dd>{usage?.cache_write_tokens ?? "—"}</dd>
         </div>
         <div>
-          <dt>费用</dt>
+          <dt>估算费用</dt>
           <dd>
-            {usage?.cost !== null && usage?.cost !== undefined
-              ? `${usage.currency || ""} ${usage.cost.toFixed(4)}`
-              : "—"}
+            {normalized?.estimated_cost
+              ? `${normalized.estimated_currency || ""} ${normalized.estimated_cost}`
+              : "未知"}
           </dd>
         </div>
         <div>
           <dt>来源</dt>
           <dd>
-            {usage?.source === "mock_test_data"
+            {normalized?.is_mock || usage?.source === "mock_test_data"
               ? "Mock 测试数据"
               : usage?.source || "未知"}
           </dd>
         </div>
       </dl>
+      {routing && (
+        <dl className="usage-grid">
+          <div>
+            <dt>路由模型</dt>
+            <dd>
+              {routing.selected_cli} / {routing.selected_model}
+            </dd>
+          </div>
+          <div>
+            <dt>档位 / 来源</dt>
+            <dd>
+              {routing.selected_tier} · {routing.selection_source}
+            </dd>
+          </div>
+          <div>
+            <dt>规则版本</dt>
+            <dd>{routing.rule_version || "未知"}</dd>
+          </div>
+          <div>
+            <dt>额度状态</dt>
+            <dd>
+              {routing.quota?.status || "未知"}
+              {routing.quota?.overage ? " · 已超额" : ""}
+            </dd>
+          </div>
+        </dl>
+      )}
       <p className="task-muted">
-        未知用量保留为“—”，不按零用量或零费用统计。
+        {routing?.reason_text ||
+          "未知用量保留为“—”，不按零用量或零费用统计。"}
       </p>
     </div>
   );

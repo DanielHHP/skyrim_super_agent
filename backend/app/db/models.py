@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -1289,6 +1290,9 @@ class InboxEventRecord(Base):
     )
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="pending"
+    )
+    blocked_reason: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
     )
     batch_id: Mapped[str | None] = mapped_column(
         String(36),
@@ -3002,6 +3006,12 @@ class SecurityAuditRecord(Base):
             "company_id",
             "created_at",
         ),
+        Index(
+            "ix_security_audit_company_action_created",
+            "company_id",
+            "action",
+            "created_at",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -3023,6 +3033,802 @@ class SecurityAuditRecord(Base):
     )
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         JSON, nullable=False, default=dict
+    )
+    request_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class CompanyCostSettingRecord(Base):
+    __tablename__ = "company_cost_settings"
+    __table_args__ = (
+        CheckConstraint(
+            "reserve_chat_tokens > 0 "
+            "AND reserve_task_tokens > 0 "
+            "AND reserve_inbox_analysis_tokens > 0 "
+            "AND reserve_inbox_advancement_tokens > 0",
+            name="ck_company_cost_reserve_positive",
+        ),
+        CheckConstraint(
+            "unlimited_monthly_tokens = 1 "
+            "OR monthly_token_limit IS NOT NULL",
+            name="ck_company_cost_limit_defined",
+        ),
+    )
+
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    timezone: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="Asia/Shanghai"
+    )
+    unlimited_monthly_tokens: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    monthly_token_limit: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    reserve_chat_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=4_000
+    )
+    reserve_task_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=20_000
+    )
+    reserve_inbox_analysis_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=4_000
+    )
+    reserve_inbox_advancement_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=4_000
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    updated_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class SensitiveInputPolicyRecord(Base):
+    __tablename__ = "sensitive_input_policies"
+
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    rule_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="sensitive-v1"
+    )
+    rules: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    updated_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class ModelCandidateRecord(Base):
+    __tablename__ = "model_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "cli_id",
+            "model_id",
+            name="uq_model_candidates_company_cli_model",
+        ),
+        CheckConstraint(
+            "tier IN ('economy', 'standard', 'high')",
+            name="ck_model_candidates_tier",
+        ),
+        CheckConstraint(
+            "revision > 0", name="ck_model_candidates_revision"
+        ),
+        Index(
+            "ix_model_candidates_company_enabled_order",
+            "company_id",
+            "enabled",
+            "admin_order",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    cli_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    tier: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="standard"
+    )
+    supported_task_types: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    supported_data_scopes: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    supported_environments: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    admin_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=100
+    )
+    supports_model_selection: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    updated_by: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class ModelPriceVersionRecord(Base):
+    __tablename__ = "model_price_versions"
+    __table_args__ = (
+        UniqueConstraint(
+            "candidate_id",
+            "version",
+            name="uq_model_price_versions_candidate_version",
+        ),
+        CheckConstraint(
+            "input_price >= 0 AND output_price >= 0 "
+            "AND unit_tokens > 0",
+            name="ck_model_price_versions_values",
+        ),
+        Index(
+            "ix_model_price_versions_candidate_effective",
+            "candidate_id",
+            "effective_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    candidate_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("model_candidates.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    currency: Mapped[str] = mapped_column(String(8), nullable=False)
+    input_price: Mapped[Any] = mapped_column(
+        Numeric(18, 8), nullable=False
+    )
+    output_price: Mapped[Any] = mapped_column(
+        Numeric(18, 8), nullable=False
+    )
+    cache_read_price: Mapped[Any | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+    cache_write_price: Mapped[Any | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+    unit_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=1_000_000
+    )
+    effective_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    version: Mapped[str] = mapped_column(String(128), nullable=False)
+    source: Mapped[str] = mapped_column(String(255), nullable=False)
+    billing_semantics: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class RoutingRuleRecord(Base):
+    __tablename__ = "routing_rules"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "task_type",
+            name="uq_routing_rules_company_task_type",
+        ),
+        CheckConstraint(
+            "default_tier IN ('economy', 'standard', 'high')",
+            name="ck_routing_rules_default_tier",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    task_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    default_tier: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="standard"
+    )
+    allowed_tiers: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    default_chat_candidate_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("model_candidates.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    allow_user_model_selection: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    rule_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    updated_by: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class RoutingDecisionRecord(Base):
+    __tablename__ = "routing_decisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "run_kind",
+            "platform_run_id",
+            name="uq_routing_decisions_platform_run",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    run_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    platform_run_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    task_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    candidate_snapshot: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    excluded_candidates: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    selected_candidate_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    selected_cli: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    selected_model: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    requested_model: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    selected_tier: Mapped[str] = mapped_column(
+        String(16), nullable=False
+    )
+    selection_source: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    rule_version: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    reason_code: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+    reason_text: Mapped[str] = mapped_column(
+        String(500), nullable=False
+    )
+    price_snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
+    )
+    decided_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class UserQuotaPeriodRecord(Base):
+    __tablename__ = "user_quota_periods"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "user_id",
+            "period_start",
+            "period_end",
+            name="uq_user_quota_periods_scope",
+        ),
+        CheckConstraint(
+            "settled_tokens >= 0 AND reserved_tokens >= 0 "
+            "AND unknown_tokens >= 0",
+            name="ck_user_quota_periods_nonnegative",
+        ),
+        Index(
+            "ix_user_quota_periods_company_user",
+            "company_id",
+            "user_id",
+            "period_start",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    period_start: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    period_end: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+    timezone: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    unlimited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    limit_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    settled_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0
+    )
+    reserved_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0
+    )
+    unknown_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0
+    )
+    reservation_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    unsettled_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    unknown_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    updated_by: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class QuotaReservationRecord(Base):
+    __tablename__ = "quota_reservations"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "run_kind",
+            "platform_run_id",
+            name="uq_quota_reservations_platform_run",
+        ),
+        CheckConstraint(
+            "status IN ('reserved', 'settled', 'unknown', 'released')",
+            name="ck_quota_reservations_status",
+        ),
+        CheckConstraint(
+            "reserved_tokens > 0", name="ck_quota_reservations_positive"
+        ),
+        Index(
+            "ix_quota_reservations_company_status",
+            "company_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    quota_period_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("user_quota_periods.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    run_kind: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    platform_run_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    runtime_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    reserved_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False
+    )
+    final_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="reserved"
+    )
+    overage: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    reservation_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    settlement_source: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    resolution_key: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    evidence_summary: Mapped[str | None] = mapped_column(
+        String(500), nullable=True
+    )
+    unknown_reason: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    request_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(
+        ChatDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class RunUsageRecord(Base):
+    __tablename__ = "run_usage"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "run_kind",
+            "platform_run_id",
+            name="uq_run_usage_platform_run",
+        ),
+        Index(
+            "ix_run_usage_company_created",
+            "company_id",
+            "created_at",
+        ),
+        Index(
+            "ix_run_usage_user_created",
+            "company_id",
+            "user_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    run_kind: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    platform_run_id: Mapped[str] = mapped_column(
+        String(36), nullable=False
+    )
+    runtime_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    agent_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    related_task_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    cli_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    requested_model: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    selected_model: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    reported_model: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    usage_model: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    model_match_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="requested_only"
+    )
+    usage_scope: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="run"
+    )
+    usage_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="final"
+    )
+    usage_coverage: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="complete"
+    )
+    metric_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="v1"
+    )
+    raw_usage: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    normalized_input_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    normalized_output_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    cache_read_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    reasoning_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    total_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    usage_complete: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    source: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    is_mock: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    cli_reported_cost: Mapped[Any | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+    cli_reported_currency: Mapped[str | None] = mapped_column(
+        String(8), nullable=True
+    )
+    estimated_cost: Mapped[Any | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+    estimated_currency: Mapped[str | None] = mapped_column(
+        String(8), nullable=True
+    )
+    price_version: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    price_source: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    cost_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unknown"
+    )
+    cost_unknown_reason: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, server_default=func.now(), nullable=False
+    )
+
+
+class UsageComponentRecord(Base):
+    __tablename__ = "usage_components"
+    __table_args__ = (
+        UniqueConstraint(
+            "run_usage_id",
+            "component_index",
+            name="uq_usage_components_run_index",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    run_usage_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("run_usage.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    component_index: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    model: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    component: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="primary"
+    )
+    raw_usage: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    normalized_input_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    normalized_output_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    cache_read_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    total_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    est_cost: Mapped[Any | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+    currency: Mapped[str | None] = mapped_column(
+        String(8), nullable=True
+    )
+    price_version: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
+    price_source: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+
+
+class UsageBaselineRecord(Base):
+    __tablename__ = "usage_baselines"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "actor_id",
+            "cli_id",
+            "session_ref",
+            "metric_version",
+            name="uq_usage_baselines_scope",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    actor_id: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    cli_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_ref: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    metric_version: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )
+    input_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    output_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    cache_read_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    last_run_kind: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+    last_platform_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="valid"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        ChatDateTime, nullable=False
+    )
+
+
+class CostReconciliationRecord(Base):
+    __tablename__ = "cost_reconciliations"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "idempotency_key",
+            name="uq_cost_reconciliations_idempotency",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    reservation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("quota_reservations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    tokens: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    evidence_summary: Mapped[str] = mapped_column(
+        String(500), nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    actor_id: Mapped[str] = mapped_column(
+        String(128), nullable=False
+    )
+    request_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         ChatDateTime, nullable=False

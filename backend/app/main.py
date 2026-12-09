@@ -14,6 +14,7 @@ from app.connectors.service import ConnectorService
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
+from app.cost_audit.service import CostAuditService
 from app.db.session import get_session_factory
 from app.inbox.service import InboxService
 from app.mcp.grants import McpGrantService
@@ -48,6 +49,11 @@ async def lifespan(app: FastAPI):
         settings=settings,
         session_factory=get_session_factory(),
     )
+    cost_audit_service = CostAuditService(
+        settings=settings,
+        runtime=runtime,
+        session_factory=get_session_factory(),
+    )
     agent_service = AgentService(
         settings=settings,
         runtime=runtime,
@@ -67,6 +73,7 @@ async def lifespan(app: FastAPI):
         mcp_platform=mcp_platform,
         connectors=connector_service,
         agents=agent_service,
+        cost_audit=cost_audit_service,
     )
     task_service = TaskService(
         settings=settings,
@@ -74,6 +81,7 @@ async def lifespan(app: FastAPI):
         session_factory=get_session_factory(),
         connectors=connector_service,
         agents=agent_service,
+        cost_audit=cost_audit_service,
     )
     mcp_platform.bind(task_service, agent_service)
     task_draft_service = mcp_platform.task_drafts
@@ -95,6 +103,7 @@ async def lifespan(app: FastAPI):
         task_service=task_service,
         agent_service=agent_service,
         task_drafts=task_draft_service,
+        cost_audit=cost_audit_service,
     )
     collaboration_service = CollaborationService(
         settings=settings,
@@ -115,6 +124,16 @@ async def lifespan(app: FastAPI):
     app.state.task_draft_service = task_draft_service
     app.state.inbox_service = inbox_service
     app.state.collaboration_service = collaboration_service
+    app.state.cost_audit_service = cost_audit_service
+    try:
+        await asyncio.to_thread(
+            cost_audit_service.recovery_mark_unfinished_unknown
+        )
+    except Exception as exc:
+        mcp_log.warning(
+            "cost reservation recovery deferred",
+            extra={"error_type": type(exc).__name__},
+        )
     try:
         await agent_service.ensure_super_agent()
     except Exception as exc:

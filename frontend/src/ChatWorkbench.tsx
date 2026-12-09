@@ -32,6 +32,8 @@ import {
   type ChatSession,
   type ChatStreamEvent,
   type ChatUsage,
+  type NormalizedUsage,
+  type RoutingDetail,
   type TaskDraft,
 } from "./api";
 import ServiceStatus from "./ServiceStatus";
@@ -121,25 +123,56 @@ function updateAssistant(
   );
 }
 
-function UsageSummary({ usage }: { usage: ChatUsage | null }) {
-  if (!usage) {
+function UsageSummary({
+  usage,
+  normalized,
+  route,
+}: {
+  usage: ChatUsage | null;
+  normalized?: NormalizedUsage | null;
+  route?: RoutingDetail | null;
+}) {
+  if (!usage && !normalized && !route) {
     return null;
   }
   const parts: string[] = [];
-  if (usage.input_tokens !== null) {
-    parts.push(`输入 ${usage.input_tokens}`);
+  const input = normalized?.input_tokens ?? usage?.input_tokens;
+  const output = normalized?.output_tokens ?? usage?.output_tokens;
+  if (input !== null && input !== undefined) {
+    parts.push(`输入 ${input}`);
   }
-  if (usage.output_tokens !== null) {
-    parts.push(`输出 ${usage.output_tokens}`);
+  if (output !== null && output !== undefined) {
+    parts.push(`输出 ${output}`);
   }
-  if (usage.source === "mock_test_data") {
+  if (route) {
+    parts.push(`${route.selected_cli}/${route.selected_model}`);
+  }
+  if (normalized?.cost_status === "estimated" && normalized.estimated_cost) {
+    parts.push(
+      `估算 ${normalized.estimated_currency || ""} ${normalized.estimated_cost}`,
+    );
+  } else if (normalized && !normalized.complete) {
+    parts.push("用量未知");
+  }
+  if (normalized?.is_mock || usage?.source === "mock_test_data") {
     parts.push("Mock 测试用量");
-  } else if (usage.source) {
+  } else if (usage?.source) {
     parts.push(usage.source);
   }
-  if (usage.cost !== null) {
+  if (usage?.cost !== null && usage?.cost !== undefined) {
     parts.push(
       `${usage.currency || ""} ${usage.cost.toFixed(4)}`.trim(),
+    );
+  }
+  if (route?.quota) {
+    parts.push(
+      route.quota.overage
+        ? "额度超额"
+        : route.quota.status === "settled"
+          ? "额度已结算"
+          : route.quota.status === "unknown"
+            ? "额度待核查"
+            : "已预留",
     );
   }
   if (!parts.length) {
@@ -1105,7 +1138,11 @@ export default function ChatWorkbench({
                   {message.error.code} · {message.error.message}
                 </p>
               )}
-              <UsageSummary usage={message.usage} />
+              <UsageSummary
+                usage={message.usage}
+                normalized={message.normalized_usage}
+                route={message.route}
+              />
             </article>
           ))}
           {agentDrafts.length > 0 && (

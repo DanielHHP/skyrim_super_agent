@@ -9,6 +9,7 @@ from app.automation.errors import AutomationServiceError
 from app.chat.errors import ChatServiceError
 from app.connectors.errors import ConnectorServiceError
 from app.collaboration.errors import CollaborationError
+from app.cost_audit.errors import CostAuditError
 from app.inbox.errors import InboxServiceError
 from app.skills.errors import SkillServiceError
 from app.security.errors import AuthServiceError
@@ -16,6 +17,17 @@ from app.tasks.errors import TaskServiceError
 
 
 def register_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(CostAuditError)
+    async def cost_audit_error(
+        request: Request, exc: CostAuditError
+    ) -> JSONResponse:
+        return respond(
+            request,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
+
     @app.exception_handler(CollaborationError)
     async def collaboration_error(
         request: Request, exc: CollaborationError
