@@ -32,6 +32,11 @@ def _service(request: Request) -> InboxService:
     return request.app.state.inbox_service
 
 
+@router.get("/capabilities")
+async def capabilities(request: Request) -> JSONResponse:
+    return ok(request, _service(request).capabilities())
+
+
 @router.post("/mock-events")
 async def inject_mock_event(
     request: Request, payload: MockEventRequest

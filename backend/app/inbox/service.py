@@ -290,6 +290,15 @@ class InboxService:
         self._wake.set()
         self.tasks.notify()
 
+    def capabilities(self) -> dict[str, bool]:
+        return {
+            "mock_features_enabled": self.settings.mock_features_enabled,
+            "mock_source_enabled": (
+                self.settings.mock_features_enabled
+                and self.settings.inbox_mock_source_enabled
+            ),
+        }
+
     def clear_admission_block(self) -> None:
         self._admission_retry_at = None
         self.notify()
@@ -301,7 +310,10 @@ class InboxService:
         text: str | None,
         external_event_id: str,
     ) -> dict[str, Any]:
-        if not self.settings.inbox_mock_source_enabled:
+        if (
+            not self.settings.mock_features_enabled
+            or not self.settings.inbox_mock_source_enabled
+        ):
             raise InboxServiceError(
                 404,
                 "INBOX_SOURCE_DISABLED",
@@ -387,6 +399,12 @@ class InboxService:
     async def retry_batch(
         self, batch_id: str
     ) -> dict[str, Any]:
+        if not self.settings.mock_features_enabled:
+            raise InboxServiceError(
+                409,
+                "MOCK_FEATURES_DISABLED",
+                "mock inbox processing is disabled",
+            )
         claimed = await asyncio.to_thread(
             self._retry_batch_sync, batch_id
         )
@@ -437,7 +455,7 @@ class InboxService:
     async def scan_once(
         self, owner_identity: str | None = None
     ) -> ScanSummary:
-        if self._closed:
+        if self._closed or not self.settings.mock_features_enabled:
             return ScanSummary()
         if not self._background_capacity_available():
             return ScanSummary()
@@ -718,6 +736,12 @@ class InboxService:
         truncated: bool,
         external_event_id: str,
     ) -> dict[str, Any]:
+        if not self.settings.mock_features_enabled:
+            raise InboxServiceError(
+                404,
+                "INBOX_SOURCE_DISABLED",
+                "the mock inbox source is disabled",
+            )
         now = self._now_naive
         priority, reason = self._triage(fixture, truncated)
         try:
@@ -1608,6 +1632,24 @@ class InboxService:
             adapter = run_record.cli
             environment = run_record.environment
             model_id = run_record.model
+        if not self.settings.mock_features_enabled:
+            message = (
+                "Mock features are disabled; controlled inbox analysis and "
+                "advancement are unavailable."
+            )
+            await asyncio.to_thread(
+                self._finish_unstarted_run_sync,
+                run_id,
+                "mock_features_disabled",
+                message,
+            )
+            return RuntimeOutcome(
+                result=None,
+                result_text=None,
+                cleanup_confirmed=True,
+                error_code="mock_features_disabled",
+                error_message=message,
+            )
         if adapter != "mock":
             message = (
                 "This controlled inbox purpose currently requires the Mock "
@@ -2161,7 +2203,8 @@ class InboxService:
                             f"{self.settings.inbox_task_input_template_id}"
                         ),
                         "mock_clarification": (
-                            self.settings.inbox_mock_task_clarification
+                            self.settings.mock_features_enabled
+                            and self.settings.inbox_mock_task_clarification
                         ),
                     }
                 proposal_record = InboxProposalRecord(
@@ -2531,7 +2574,10 @@ class InboxService:
                 "auto_rule_id": rule_id,
                 "policy_version": (
                     ADVANCEMENT_POLICY_VERSION
-                    if self.settings.inbox_advance_mock_clarification_enabled
+                    if (
+                        self.settings.mock_features_enabled
+                        and self.settings.inbox_advance_mock_clarification_enabled
+                    )
                     else None
                 ),
             }
@@ -3735,12 +3781,15 @@ class InboxService:
                 "task_state",
             )
         if task.status == "waiting_confirmation" and request is not None:
-            policy = (
-                "受控 Mock 代答策略已开启，系统只会在登记问题与确定答案"
-                "完全匹配时尝试；失败或超出范围会交回员工。"
-                if self.settings.inbox_advance_mock_clarification_enabled
-                else "受控 Mock 代答策略默认关闭，需要员工回答。"
-            )
+            if not self.settings.mock_features_enabled:
+                policy = "Mock 功能已关闭，需要员工回答。"
+            elif self.settings.inbox_advance_mock_clarification_enabled:
+                policy = (
+                    "受控 Mock 代答策略已开启，系统只会在登记问题与确定答案"
+                    "完全匹配时尝试；失败或超出范围会交回员工。"
+                )
+            else:
+                policy = "受控 Mock 代答策略默认关闭，需要员工回答。"
             return (
                 f"需要你澄清：{request.question}",
                 f"{request.question}\n\n{policy}",
@@ -3833,7 +3882,10 @@ class InboxService:
     async def _advance_if_allowed(
         self, candidate: dict[str, Any]
     ) -> bool:
-        if not self.settings.inbox_advance_mock_clarification_enabled:
+        if (
+            not self.settings.mock_features_enabled
+            or not self.settings.inbox_advance_mock_clarification_enabled
+        ):
             return False
         if (
             self._admission_retry_at is not None

@@ -92,6 +92,14 @@ describe("controlled inbox page", () => {
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
+        if (path.endsWith("/inbox/capabilities")) {
+          return Promise.resolve(
+            jsonResponse({
+              mock_features_enabled: true,
+              mock_source_enabled: true,
+            }),
+          );
+        }
         if (path.endsWith("/inbox/work-items?status=open&limit=100")) {
           return Promise.resolve(jsonResponse({ work_items: [workItem] }));
         }
@@ -178,5 +186,30 @@ describe("controlled inbox page", () => {
         }),
       );
     });
+  });
+
+  it("hides the mock injection entry when the master switch is off", async () => {
+    const baseFetch = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockImplementation(
+      (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/inbox/capabilities")) {
+          return Promise.resolve(
+            jsonResponse({
+              mock_features_enabled: false,
+              mock_source_enabled: false,
+            }),
+          );
+        }
+        if (!baseFetch) {
+          throw new Error("missing fetch test implementation");
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    render(<InboxPage />);
+    expect(await screen.findByText("Mock 已关闭")).toBeVisible();
+    expect(screen.queryByText("登记一条 Mock 消息")).toBeNull();
+    expect(screen.queryByLabelText("稳定外部 ID")).toBeNull();
   });
 });

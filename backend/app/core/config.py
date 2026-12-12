@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     auth_bootstrap_display_name: str = ""
     auth_bootstrap_password: SecretStr = SecretStr("")
 
+    mock_features_enabled: bool = True
     runtime_default_adapter: str = "mock"
     runtime_default_environment: str = "local"
     runtime_allowed_workspace_roots: str = str(

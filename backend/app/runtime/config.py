@@ -13,6 +13,7 @@ def _csv(value: str) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class RuntimeConfig:
     allowed_workspace_roots: tuple[Path, ...]
+    mock_enabled: bool = True
     default_adapter: str = "mock"
     default_environment: str = "local"
     default_timeout_seconds: float = 120
@@ -58,6 +59,7 @@ class RuntimeConfig:
             roots.append(path.resolve())
         return cls(
             allowed_workspace_roots=tuple(roots),
+            mock_enabled=settings.mock_features_enabled,
             default_adapter=settings.runtime_default_adapter,
             default_environment=settings.runtime_default_environment,
             default_timeout_seconds=settings.runtime_default_timeout_seconds,
@@ -91,6 +93,11 @@ class RuntimeConfig:
     def validate(self) -> None:
         if not self.allowed_workspace_roots:
             raise ValueError("at least one runtime workspace root is required")
+        if not self.mock_enabled and self.default_adapter.lower() == "mock":
+            raise ValueError(
+                "runtime_default_adapter must not be mock when "
+                "mock_features_enabled is false"
+            )
         positive = {
             "default_timeout_seconds": self.default_timeout_seconds,
             "max_concurrency": self.max_concurrency,

@@ -916,6 +916,37 @@ Runtime 句柄和实时事件只在进程内；Chat 记录已持久化，但服�
 CLI 进程或重放 SSE。Task 复用同一 Runtime，并把任务、过程、用量和文件保存
 到 MySQL；旧运行跨重启的边界见第 08 节。
 
+产品交互联调和真实场景验证使用同一套代码，通过根目录 `.env` 切换：
+
+```dotenv
+# 保留 Mock，用于页面、MCP 和确定性执行链路联调。
+MOCK_FEATURES_ENABLED=true
+RUNTIME_DEFAULT_ADAPTER=mock
+INBOX_MOCK_SOURCE_ENABLED=true
+INBOX_ADVANCE_MOCK_CLARIFICATION_ENABLED=false
+INBOX_MOCK_TASK_CLARIFICATION=true
+
+# 关闭 Mock，使用真实 Codex 做受控场景验证。
+MOCK_FEATURES_ENABLED=false
+RUNTIME_DEFAULT_ADAPTER=codex
+INBOX_MOCK_SOURCE_ENABLED=false
+INBOX_ADVANCE_MOCK_CLARIFICATION_ENABLED=false
+INBOX_MOCK_TASK_CLARIFICATION=false
+```
+
+`MOCK_FEATURES_ENABLED` 是所有 Mock 功能的功能级总开关，具体链路开关仍可在
+总开关开启时独立调整。设为 `false` 后会从 Runtime 注册表移除 `mock`，因此
+不会再出现
+`mock:local` / `mock:docker` 可选执行配置，也不能通过已保存的引用启动 Mock。
+若同时仍把 `RUNTIME_DEFAULT_ADAPTER` 留为 `mock`，后端会在启动时明确报错，
+不会静默切换到 Codex。修改后需要重启后端。已经固定为 `mock:*` 的历史 Agent
+或待执行 Task 不会自动改写，应先改为可用执行配置或按业务规则重新创建。
+
+Inbox 当前没有真实渠道网关，所以关闭 Mock 后只能保留已有历史数据，新的
+Inbox 分析和推进不可用；不要在真实验证配置中把 `INBOX_MOCK_SOURCE_ENABLED`
+重新打开来伪造真实来源。Chat、Task 等已经支持 Codex 的链路可继续做真实
+Codex 验证。
+
 ### 自检与 Mock 演示
 
 ```bash

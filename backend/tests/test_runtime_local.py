@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.config import Settings
 from app.runtime.adapters import MockAgentAdapter
 from app.runtime.config import RuntimeConfig
 from app.runtime.environments import (
@@ -368,6 +369,52 @@ def test_validation_rejects_unknown_paths_capabilities_and_bad_options(
             await manager.close()
 
     asyncio.run(scenario())
+
+
+def test_mock_adapter_can_be_disabled(tmp_path):
+    async def scenario():
+        manager = RuntimeManager(
+            config(
+                tmp_path,
+                mock_enabled=False,
+                default_adapter="codex",
+            )
+        )
+        try:
+            assert "mock" not in manager.adapters
+            assert "codex" in manager.adapters
+            with pytest.raises(RuntimeSubmissionError) as caught:
+                await manager.submit(
+                    RunRequest(
+                        goal="must not run mock",
+                        workspace=workspace(tmp_path),
+                        adapter="mock",
+                    )
+                )
+            assert caught.value.code == "UNKNOWN_ADAPTER"
+        finally:
+            await manager.close()
+
+    asyncio.run(scenario())
+
+
+def test_runtime_config_reads_mock_feature_switch(monkeypatch):
+    monkeypatch.setenv("MOCK_FEATURES_ENABLED", "false")
+    monkeypatch.setenv("RUNTIME_DEFAULT_ADAPTER", "codex")
+    runtime_config = RuntimeConfig.from_settings(Settings())
+    assert runtime_config.mock_enabled is False
+    assert runtime_config.default_adapter == "codex"
+
+
+def test_disabled_mock_rejects_mock_default_adapter(tmp_path):
+    with pytest.raises(ValueError, match="runtime_default_adapter"):
+        RuntimeManager(
+            config(
+                tmp_path,
+                mock_enabled=False,
+                default_adapter="mock",
+            )
+        )
 
 
 def test_release_and_retention_make_handle_unavailable(tmp_path):

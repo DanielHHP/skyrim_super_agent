@@ -1057,6 +1057,15 @@ export async function listInboxEvents(): Promise<InboxEvent[]> {
   return data.events;
 }
 
+export interface InboxCapabilities {
+  mock_features_enabled: boolean;
+  mock_source_enabled: boolean;
+}
+
+export async function getInboxCapabilities(): Promise<InboxCapabilities> {
+  return jsonRequest("/api/v1/inbox/capabilities");
+}
+
 export async function listInboxProposals(): Promise<InboxProposal[]> {
   const data = await jsonRequest<{ proposals: InboxProposal[] }>(
     "/api/v1/inbox/proposals?limit=100",

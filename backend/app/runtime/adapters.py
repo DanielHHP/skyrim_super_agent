@@ -797,8 +797,8 @@ class CodexAgentAdapter(AgentAdapter):
 
 
 def default_adapters(config: Any) -> dict[str, AgentAdapter]:
-    adapters: dict[str, AgentAdapter] = {
-        "mock": MockAgentAdapter(config),
-        "codex": CodexAgentAdapter(config),
-    }
+    adapters: dict[str, AgentAdapter] = {}
+    if config.mock_enabled:
+        adapters["mock"] = MockAgentAdapter(config)
+    adapters["codex"] = CodexAgentAdapter(config)
     return adapters

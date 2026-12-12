@@ -123,6 +123,31 @@ def _wait_task(client, task_id: str, statuses: set[str]):
     raise AssertionError(f"task did not reach {statuses}: {detail}")
 
 
+def test_mock_feature_master_switch_disables_inbox(client):
+    service = client.app.state.inbox_service
+    response = client.get("/api/v1/inbox/capabilities")
+    assert response.status_code == 200
+    assert response.json()["data"]["mock_source_enabled"] is True
+
+    service.settings.mock_features_enabled = False
+    capabilities = client.get("/api/v1/inbox/capabilities")
+    assert capabilities.status_code == 200
+    assert capabilities.json()["data"] == {
+        "mock_features_enabled": False,
+        "mock_source_enabled": False,
+    }
+    disabled = client.post(
+        "/api/v1/inbox/mock-events",
+        json={
+            "fixture_id": "member-outage",
+            "external_event_id": str(uuid.uuid4()),
+        },
+    )
+    assert disabled.status_code == 404
+    assert disabled.json()["code"] == "INBOX_SOURCE_DISABLED"
+    assert asyncio.run(service.scan_once()).batched == 0
+
+
 def test_inbox_ingest_filter_fixed_batch_and_six_dispositions(client):
     service = client.app.state.inbox_service
     base = datetime(2026, 2, 3, 1, 5, tzinfo=timezone.utc)

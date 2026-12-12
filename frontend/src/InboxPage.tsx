@@ -5,6 +5,7 @@ import {
   cancelInboxProposal,
   confirmInboxProposal,
   getInboxBatch,
+  getInboxCapabilities,
   injectInboxMockEvent,
   listInboxEvents,
   listInboxProposals,
@@ -110,6 +111,9 @@ export default function InboxPage() {
   const [text, setText] = useState("");
   const [batch, setBatch] = useState<InboxBatch | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [mockSourceEnabled, setMockSourceEnabled] = useState<
+    boolean | null
+  >(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -121,14 +125,17 @@ export default function InboxPage() {
 
   const refresh = async () => {
     try {
-      const [nextEvents, nextProposals, nextWorkItems] = await Promise.all([
-        listInboxEvents(),
-        listInboxProposals(),
-        listInboxWorkItems("open"),
-      ]);
+      const [nextEvents, nextProposals, nextWorkItems, capabilities] =
+        await Promise.all([
+          listInboxEvents(),
+          listInboxProposals(),
+          listInboxWorkItems("open"),
+          getInboxCapabilities(),
+        ]);
       setEvents(nextEvents);
       setProposals(nextProposals);
       setWorkItems(nextWorkItems);
+      setMockSourceEnabled(capabilities.mock_source_enabled);
       setError(null);
     } catch (caught) {
       setError(`Inbox 数据加载失败：${errorText(caught)}`);
@@ -254,11 +261,20 @@ export default function InboxPage() {
           <span className="eyebrow">INBOX</span>
           <h1>收件箱</h1>
           <p>
-            受控 Mock 消息先保存、过滤和固定批次，再由 SuperAgent
-            独立后台分析形成可检查建议。
+            {mockSourceEnabled === null
+              ? "正在读取当前部署的 Inbox 能力配置。"
+              : mockSourceEnabled
+                ? "受控 Mock 消息先保存、过滤和固定批次，再由 SuperAgent 独立后台分析形成可检查建议。"
+                : "Mock 功能已关闭；当前版本尚未接入真实渠道，已有历史记录和任务跟踪仍可查看。"}
           </p>
         </div>
-        <span className="inbox-mode-chip">Mock 教学来源</span>
+        <span className="inbox-mode-chip">
+          {mockSourceEnabled === null
+            ? "配置加载中"
+            : mockSourceEnabled
+              ? "Mock 教学来源"
+              : "Mock 已关闭"}
+        </span>
       </header>
 
       {error && (
@@ -278,56 +294,58 @@ export default function InboxPage() {
         </div>
       )}
 
-      <section className="inbox-inject">
-        <div>
-          <span>受控注入</span>
-          <h2>登记一条 Mock 消息</h2>
-          <p>
-            员工、来源、私聊/@ 与紧急属性均由服务端 fixture
-            决定，浏览器不能自报 owner。
-          </p>
-        </div>
-        <form onSubmit={(event) => void inject(event)}>
-          <label>
-            <span>Fixture</span>
-            <select
-              value={fixtureId}
-              onChange={(event) => setFixtureId(event.target.value)}
+      {mockSourceEnabled && (
+        <section className="inbox-inject">
+          <div>
+            <span>受控注入</span>
+            <h2>登记一条 Mock 消息</h2>
+            <p>
+              员工、来源、私聊/@ 与紧急属性均由服务端 fixture
+              决定，浏览器不能自报 owner。
+            </p>
+          </div>
+          <form onSubmit={(event) => void inject(event)}>
+            <label>
+              <span>Fixture</span>
+              <select
+                value={fixtureId}
+                onChange={(event) => setFixtureId(event.target.value)}
+              >
+                {FIXTURES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>稳定外部 ID</span>
+              <input
+                required
+                value={externalId}
+                maxLength={255}
+                onChange={(event) => setExternalId(event.target.value)}
+              />
+            </label>
+            <label className="inbox-inject__text">
+              <span>受限文本（可选）</span>
+              <input
+                value={text}
+                placeholder="留空使用 fixture 默认文本"
+                onChange={(event) => setText(event.target.value)}
+              />
+            </label>
+            <p>{selectedFixture.hint}</p>
+            <button
+              className="button button--primary"
+              type="submit"
+              disabled={busy === "inject" || !externalId.trim()}
             >
-              {FIXTURES.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>稳定外部 ID</span>
-            <input
-              required
-              value={externalId}
-              maxLength={255}
-              onChange={(event) => setExternalId(event.target.value)}
-            />
-          </label>
-          <label className="inbox-inject__text">
-            <span>受限文本（可选）</span>
-            <input
-              value={text}
-              placeholder="留空使用 fixture 默认文本"
-              onChange={(event) => setText(event.target.value)}
-            />
-          </label>
-          <p>{selectedFixture.hint}</p>
-          <button
-            className="button button--primary"
-            type="submit"
-            disabled={busy === "inject" || !externalId.trim()}
-          >
-            {busy === "inject" ? "正在保存…" : "保存消息"}
-          </button>
-        </form>
-      </section>
+              {busy === "inject" ? "正在保存…" : "保存消息"}
+            </button>
+          </form>
+        </section>
+      )}
 
       <div className="inbox-tabs" role="tablist" aria-label="Inbox 视图">
         {(
