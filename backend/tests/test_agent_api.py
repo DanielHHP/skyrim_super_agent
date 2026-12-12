@@ -272,6 +272,66 @@ def test_super_agent_member_draft_requires_confirmation_and_is_mcp_created(
     assert len(_agents(client)) == before + 1
 
 
+def test_standard_agent_task_draft_defaults_to_the_initiating_agent(
+    client,
+):
+    suffix = uuid.uuid4().hex[:8]
+    skill = _create_skill(client, f"默认执行Skill-{suffix}")
+    agent = client.post(
+        "/api/v1/agents",
+        json={
+            "name": f"默认执行助手-{suffix}",
+            "role_description": "默认执行角色",
+            "personality": "先检查再交付",
+            "skill_ids": [skill["skill_id"]],
+        },
+    ).json()["data"]
+
+    events = _post_sse(
+        client,
+        agent["current_session_id"],
+        "开发会员提醒功能，并在后台执行。",
+    )
+    assert events[-1]["data"]["saved"] is True
+    drafts = client.get(
+        f"/api/v1/chat/sessions/{agent['current_session_id']}/task-drafts"
+    ).json()["data"]["drafts"]
+    assert drafts
+    draft = drafts[0]
+    assert draft["assignee_agent_id"] == agent["agent_id"]
+    assert draft["assignee_name"] == agent["name"]
+    assert draft["assignee_agent_revision"] == agent["agent_revision"]
+
+    confirmed = client.post(
+        f"/api/v1/chat/sessions/{agent['current_session_id']}/task-drafts/"
+        f"{draft['draft_id']}/confirm",
+        json={},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    continued = client.post(
+        f"/api/v1/chat/sessions/{agent['current_session_id']}/task-drafts/"
+        f"{draft['draft_id']}/continue",
+        json={},
+    )
+    assert continued.status_code == 200, continued.text
+    assert parse_sse(continued.text)[-1]["data"]["saved"] is True
+
+    task_id = client.get(
+        f"/api/v1/chat/sessions/{agent['current_session_id']}/task-drafts"
+    ).json()["data"]["drafts"][0]["task_id"]
+    assert task_id
+    with client.app.state.chat_service.session_factory() as database:
+        task = database.get(TaskRecord, task_id)
+        assert task is not None
+        assert task.assignee_agent_id == agent["agent_id"]
+        snapshot = task.config_snapshot["agent"]
+        assert snapshot["agent_id"] == agent["agent_id"]
+        assert snapshot["role_description"] == "默认执行角色"
+        assert [item["skill_id"] for item in snapshot["skills"]] == [
+            skill["skill_id"]
+        ]
+
+
 def test_confirmed_task_draft_uses_assigned_agent_snapshot(client):
     suffix = uuid.uuid4().hex[:8]
     assigned = client.post(

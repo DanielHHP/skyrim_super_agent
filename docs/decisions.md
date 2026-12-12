@@ -398,3 +398,15 @@
 - 影响：SuperAgent 不可用时不领取 Batch；分析 Run 不继承 Chat Session、MCP
   grant 或 Connector。`task_candidate` 确认后仍由服务端选择的普通 Agent 执行
   Task，历史 Run 的 Agent 字段保持为空。
+
+## D-053：普通 Agent 发起的 Task 默认由自身执行
+
+- 背景：普通 Agent 已能通过 Chat MCP 提出 Task 草案，但原实现只有在模型显式
+  传入自身 `assignee_agent_id` 时才保存执行 Agent 快照；遗漏该参数会落到
+  服务端默认执行方式，削弱 Agent 与 Task 的执行主体语义。
+- 决策：普通 Agent 调用 `prepare_task` 且未指定执行 Agent 时，服务端自动
+  使用当前 Chat Grant 的 Agent ID，并在同一草案事务保存角色、Skill、
+  Connector 和执行配置快照。SuperAgent 仍可不指定执行 Agent，以保留独立
+  Task 的兼容执行方式；普通 Agent 显式指定其他 Agent 仍被拒绝。
+- 影响：普通 Agent 创建 Task 后，Task 页面、调度和运行资料明确归因到该
+  Agent；无需依赖模型知道或填写自己的 ID，也不改变 MCP 参数协议和表结构。

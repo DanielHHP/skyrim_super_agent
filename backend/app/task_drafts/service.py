@@ -138,6 +138,14 @@ class TaskDraftService:
                 owner_identity=grant.owner_identity,
             )
             selected_agent_id = assignee_agent_id
+            if (
+                selected_agent_id is None
+                and initiator.kind == "standard"
+            ):
+                # A standard Agent creating background work runs that Task
+                # as itself by default. SuperAgent still supports independent
+                # tasks through the server's compatibility execution config.
+                selected_agent_id = grant.agent_id
             if selected_agent_id is not None:
                 if (
                     initiator.kind != "super"

@@ -59,7 +59,8 @@ Agent 管理 -> 角色/性格/模型配置/Skill/Connector 绑定 -> agent_revis
 Chat 接受 -> Agent 行锁 -> 角色与 Skill 快照 -> 受控运行资料 -> Runtime
 SuperAgent 讨论 -> prepare_agent -> pending Draft -> 员工确认
 继续轮 -> 单 create_agent 授权 -> Agent Draft 消费 + Agent + 首个 Session
-Task 草案 -> 可选 assignee_agent_id -> 员工确认 -> Task 快照 -> 原 Task Worker
+普通 Agent Task 草案 -> 未指定时默认绑定自身 -> 员工确认 -> Task 快照 -> 原 Task Worker
+SuperAgent Task 草案 -> 可指定其他普通 Agent 或保留默认执行方式
 ```
 
 第 13 节增加受控 Inbox：
