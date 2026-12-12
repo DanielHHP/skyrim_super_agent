@@ -99,4 +99,4 @@ MOCK_EVENT_FIXTURES = {
     )
 }
 
-INBOX_PROCESSOR_VERSION = "mock-inbox-v1"
+INBOX_PROCESSOR_VERSION = "mock-inbox-super-v2"

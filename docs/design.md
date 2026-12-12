@@ -455,12 +455,17 @@ Event 的业务唯一键为 `(owner, source_instance_id, external_event_id)`，
 Batch。重试沿用原成员与新 attempt，不重新分组。
 
 分析与推进只允许当前受控 Mock 适配器，作为独立后台 Run 保存 CLI、模型、
-环境、attempt、Runtime 引用、实际用量、结束和清理确认。分析结果必须匹配
-固定 JSON Schema，未知字段、跨 Batch 来源、不可见 Task 或任意工具/路径
-全部拒绝，不产生工作对象。六类建议和对应 Action 在同一事务落库。
+环境、attempt、Runtime 引用、实际用量、结束和清理确认。分析批次在领取事务
+中锁定当前 owner 唯一的 active SuperAgent，以它的角色、执行配置和 revision
+创建 `inbox_analysis` Run；`inbox_runs` 保存 Agent ID、revision、执行配置引用
+和安全快照。该后台用途使用独立工作区，不继承 Chat Session、MCP grant、
+Connector 或可执行工具。分析结果必须匹配固定 JSON Schema，未知字段、跨
+Batch 来源、不可见 Task 或任意工具/路径全部拒绝，不产生工作对象。六类建议
+和对应 Action 在同一事务落库。
 
-`task_candidate` 保存 30 分钟草案、服务端执行 Agent 快照和输入模板。确认接口
-不经过 Chat 继续轮，而是锁 Proposal 并在同一事务创建唯一 queued Task、
+`task_candidate` 保存 30 分钟草案、服务端选择的普通 Task 执行 Agent 快照和
+输入模板。SuperAgent 只负责事件分析和建议，不取代 Task 执行者。确认接口不
+经过 Chat 继续轮，而是锁 Proposal 并在同一事务创建唯一 queued Task、
 `source_proposal_id` 关联和 Tracking；确认响应丢失后重放返回原 Task。
 
 Tracking 每 10 秒按真实 Task 版本补扫。`waiting_confirmation` 生成可跳回原

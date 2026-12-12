@@ -1637,6 +1637,10 @@ class InboxRunRecord(Base):
             "status",
             "created_at",
         ),
+        Index(
+            "ix_inbox_runs_agent_id",
+            "agent_id",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -1661,6 +1665,20 @@ class InboxRunRecord(Base):
     )
     attempt_no: Mapped[int] = mapped_column(
         Integer, nullable=False
+    )
+    agent_id: Mapped[str | None] = mapped_column(
+        String(128),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    agent_revision: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    agent_execution_config_ref: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    agent_snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
     )
     runtime_ref: Mapped[str | None] = mapped_column(
         String(255), nullable=True

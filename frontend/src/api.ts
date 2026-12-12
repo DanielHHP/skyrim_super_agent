@@ -1032,6 +1032,13 @@ export type InboxBatch = {
     cli: string;
     model: string | null;
     environment: string;
+    agent: {
+      agent_id: string;
+      name: string | null;
+      kind: string | null;
+      revision: number | null;
+      execution_config_ref: string | null;
+    } | null;
     started_at: string | null;
     finished_at: string | null;
     cleanup_confirmed: boolean | null;

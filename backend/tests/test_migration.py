@@ -171,6 +171,18 @@ def test_empty_database_upgrade_and_idempotent_rerun():
         assert task_draft_columns["source_chat_run_id"].startswith(
             "varchar"
         )
+        inbox_run_columns = {
+            row[0]
+            for row in connection.execute(
+                text("SHOW COLUMNS FROM inbox_runs")
+            )
+        }
+        assert {
+            "agent_id",
+            "agent_revision",
+            "agent_execution_config_ref",
+            "agent_snapshot",
+        }.issubset(inbox_run_columns)
         assert connection.execute(
             text(
                 "SELECT COUNT(*) FROM agents WHERE kind = 'super' "

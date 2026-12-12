@@ -272,12 +272,15 @@ Task 详情增加带版本的澄清答复。Inbox 只接收入口登记的本地
 | `GET /api/v1/inbox/tasks/{id}/advancements` | 跟踪和受控推进历史 |
 | `POST /api/v1/tasks/{id}/answer` | 使用原 Task 请求 ID 和版本提交澄清答复 |
 
-Mock 分析通过 06 Runtime 的独立 `inbox_analysis` 用途执行，不继承前台
-MCP、Connector 或成员管理工具。分析结果严格白名单校验为 `ignore`、
-`summary`、`notify`、`human_todo`、`existing_task`、`task_candidate`。
-确认前不创建 Task；确认时 Proposal 消费、唯一来源关联、queued Task 和
-Tracking 在同一事务提交。Task 创建后仍由第 08 节 Scheduler、Worker、
-Watchdog、文件和审阅链路执行。
+每个到期批次会锁定当前员工的唯一 active SuperAgent，并以其角色、执行配置
+和 revision 通过 06 Runtime 的独立 `inbox_analysis` 用途执行，不继承前台
+MCP、Connector 或成员管理工具。迁移 `0013` 在 `inbox_runs` 保存 Agent ID、
+revision、执行配置引用和安全快照；批次详情显示真实分析执行者。分析结果严格
+白名单校验为 `ignore`、`summary`、`notify`、`human_todo`、`existing_task`、
+`task_candidate`。确认前不创建 Task；`task_candidate` 的服务端快照仍选择
+普通执行 Agent，确认时 Proposal 消费、唯一来源关联、queued Task 和 Tracking
+在同一事务提交。Task 创建后仍由第 08 节 Scheduler、Worker、Watchdog、文件
+和审阅链路执行。
 
 任务草案统一存放在 `task_drafts`，通过 `source_kind=chat|inbox` 区分来源。
 Chat 草案确认后必须进入绑定该草案的继续 Run，再由 MCP `create_task` 消费；
@@ -413,10 +416,11 @@ Chat 到真实 Task 链接、Skill CRUD/软删除和前端草案/Skill 页面。
 SuperAgent 成员草案确认前后差异、MCP 创建幂等、任务分派 Agent、草案变更返回
 `DRAFT_STALE`、队列任务阻止删除，以及 Agent 管理页面。
 第 13 节测试覆盖受控来源与唯一去重、简单应答过滤、非定向紧急词不升 P0、
-P1 可控时钟、固定同线程批次、六类建议、人待办幂等、确认前无 Task、重复确认
-返回原 Task、同一 Task Run 等待后继续、默认关闭的推进策略、固定证据代答、
-版本冲突、前端真实工作项与提案确认。当前全量结果为后端 121 passed、
-1 个可选 Docker Runtime 项跳过；前端 20 passed。
+P1 可控时钟、固定同线程批次、由 owner SuperAgent 执行分析且不继承工具、
+六类建议、人待办幂等、确认前无 Task、重复确认返回原 Task、普通 Agent 执行
+确认后的任务、同一 Task Run 等待后继续、默认关闭的推进策略、固定证据代答、
+版本冲突、前端真实工作项与提案确认。当前全量结果为后端 135 passed、
+2 个显式 Docker 集成项跳过；前端 23 passed。
 
 ## Docker Compose
 

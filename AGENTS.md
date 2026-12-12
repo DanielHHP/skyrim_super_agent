@@ -46,7 +46,8 @@ Runtime 监管、POST SSE、停止、Local 续聊、保存失败重试、重启�
 Skill 绑定、多平台 Session、运行角色与 Skill 快照、SuperAgent 成员草案和
 任务执行 Agent 分派。Skill 只作为不可信工作资料提供给 CLI 读取，不自动执行。
 第 13 节实现受控 Mock Inbox、Event 业务唯一键、P0/P1/P2/IGNORE 规则、
-固定 Batch、独立分析与推进 Run、六类 Proposal、人工确认建 Task、真实状态
+固定 Batch、由员工 SuperAgent 执行的独立分析 Run、独立推进 Run、六类
+Proposal、人工确认建 Task、真实状态
 Tracking、Task 版本化澄清答复，以及默认关闭的固定 Mock 代答。当前仍只支持
 本地 Mock 来源，不连接真实渠道。
 第 14 节实现公司与员工登录、Argon2id/bcrypt 凭据校验、不透明会话、
@@ -145,9 +146,11 @@ materials/          用户提供的外部只读输入
   模型行为未验证，不得把保存成功描述为 Agent 已遵循。
 - Inbox 只接收入口登记的本地 Mock fixture。浏览器不能指定 owner、来源、
   会话、定向、紧急属性或执行程序；Event 重复必须返回原记录，不覆盖正文。
-- Inbox 分析、推进与 Task 必须复用 Runtime/Task 领域服务。分析和推进使用
-  独立后台 Session、工作区、用途与最小工具集；无法限制真实 CLI 时必须失败，
-  不能只用提示词冒充只读。
+- Inbox 分析、推进与 Task 必须复用 Runtime/Task 领域服务。分析必须在领取
+  事务中锁定 owner 的 SuperAgent，保存 Agent revision/配置快照并以
+  `inbox_analysis` 运行；确认后的 Task 仍由普通执行 Agent 处理。分析和推进
+  使用独立后台 Session、工作区、用途与最小工具集；无法限制真实 CLI 时必须
+  失败，不能只用提示词冒充只读。
 - Inbox 批次成员固定，结果严格校验六类 Schema。Proposal 不是授权；
   `task_candidate` 只在员工确认后创建唯一 queued Task，并与草案消费、来源和
   Tracking 同事务提交。旧 Chat MCP 两轮确认链路保持不变。

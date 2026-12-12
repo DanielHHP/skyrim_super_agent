@@ -18,8 +18,9 @@ Task/Agent 草案确认/继续和幂等事务创建；Skill CRUD、绑定和运�
 Mock 只读工具调用和 React 管理页面。
 Agent 已迁入 MySQL，支持普通/超级类型、多平台 Session、角色/Skill/Connector
 快照、Agent 级 Chat 单轮锁、任务分派和 SuperAgent 成员草案。
-Inbox 已支持 Mock Event 去重/过滤/等待窗口、固定 Batch、独立分析 Run、
-六类建议、人工确认建 Task、真实状态跟踪和默认关闭的固定澄清推进。
+Inbox 已支持 Mock Event 去重/过滤/等待窗口、固定 Batch、由当前员工
+SuperAgent 执行的独立分析 Run、六类建议、人工确认建 Task、真实状态跟踪和
+默认关闭的固定澄清推进。
 第 15 节已完成规则路由、员工 Token 配额、统一用量归因、价格估算、
 敏感输入拦截和脱敏审计，并接入 Chat、Task、Automation、MCP 与 Inbox。
 Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协议，并在显式
@@ -103,6 +104,8 @@ Mock、Local 与 Docker 契约已验证；Codex CLI 已确认安装和命令协�
 | 完成 | 受控推进 | 默认关闭、固定 C1 问题/答案/证据、持久化预算、人和后台同行锁竞争 |
 | 完成 | Inbox 页面 | Mock 注入、原文安全显示、固定批次、建议确认/取消、人待办和 Task 跳转 |
 | 完成 | 第 13 节测试 | 后端 123 passed（1 Docker 项跳过）、前端 20 passed、迁移 `0009` 升降级及前端构建 |
+| 完成 | Inbox SuperAgent 分析主体 | `0013` 保存分析 Run 的 SuperAgent ID/revision/配置/安全快照；Runtime 注入角色并保持零工具 |
+| 完成 | SuperAgent 分析补正测试 | 后端 `135 passed, 2 skipped`、前端 `23 passed`；迁移 `0013` 空库升降级和生产构建通过 |
 | 完成 | 成本数据与迁移 | `0012` 新增候选、价格版本、规则、路由决策、配额、预留、统一用量、基线和人工核对表 |
 | 完成 | 统一准入 | Chat/Task/Inbox 启动前路由与配额预留；失败不保存 Chat、不建 Task Run、不领 Inbox Batch |
 | 完成 | 用量与费用 | Chat/Task/Inbox 终态归一、唯一结算、会话基线、Decimal 价格快照、未知/部分/超额 |

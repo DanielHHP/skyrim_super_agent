@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -6,6 +7,7 @@ import pytest
 from sqlalchemy import delete, func, select
 
 from app.db.models import (
+    AgentRecord,
     InboxActionRecord,
     InboxBatchEventRecord,
     InboxBatchRecord,
@@ -255,6 +257,8 @@ def test_inbox_ingest_filter_fixed_batch_and_six_dispositions(client):
     assert batch["summary"]
     assert batch["event_ids"]
     assert batch["runs"][0]["usage"]["source"] == "mock_test_data"
+    assert batch["runs"][0]["agent"]["kind"] == "super"
+    assert batch["runs"][0]["agent"]["name"] == "SuperAgent"
 
     work = client.get(
         "/api/v1/inbox/work-items?status=open&limit=100"
@@ -298,6 +302,9 @@ def test_inbox_ingest_filter_fixed_batch_and_six_dispositions(client):
         assert draft.source_kind == "inbox"
         assert draft.source_proposal_id == candidate["proposal_id"]
         assert draft.status == "pending"
+        executor = database.get(AgentRecord, draft.assignee_agent_id)
+        assert executor is not None
+        assert executor.kind == "standard"
     confirmed = client.post(
         f"/api/v1/inbox/proposals/{candidate['proposal_id']}/confirm",
         json={},
@@ -531,3 +538,63 @@ def test_inbox_cancel_updates_shared_task_draft(client):
         assert proposal is not None
         assert proposal.draft_status == "cancelled"
         assert proposal.task_id is None
+
+
+def test_inbox_analysis_uses_owner_super_agent_runtime_contract(
+    client, monkeypatch
+):
+    service = client.app.state.inbox_service
+    base = datetime(2026, 2, 7, 1, 5, tzinfo=timezone.utc)
+    service.clock = lambda: base
+    _inject(
+        client,
+        "member-outage",
+        text="请分析这个会员提醒异常。",
+        external_id=str(uuid.uuid4()),
+    )
+
+    requests = []
+    original_submit = service.runtime.submit
+
+    async def capture_request(request):
+        requests.append(request)
+        return await original_submit(request)
+
+    monkeypatch.setattr(service.runtime, "submit", capture_request)
+    service.clock = lambda: base + timedelta(seconds=3601)
+    summary = asyncio.run(service.scan_once())
+    assert summary.completed == 1
+    assert len(requests) == 1
+
+    with service.session_factory() as database:
+        super_agent = database.scalar(
+            select(AgentRecord).where(
+                AgentRecord.owner_identity == service.identity,
+                AgentRecord.kind == "super",
+                AgentRecord.status == "active",
+            )
+        )
+        run = database.scalar(
+            select(InboxRunRecord).where(
+                InboxRunRecord.owner_identity == service.identity,
+                InboxRunRecord.purpose == "inbox_analysis",
+            )
+        )
+        assert super_agent is not None
+        assert run is not None
+        assert run.agent_id == super_agent.id
+        assert run.agent_revision == super_agent.agent_revision
+        assert run.agent_execution_config_ref == "mock:local"
+        assert run.agent_snapshot is not None
+        assert run.agent_snapshot["agent_kind"] == "super"
+        assert run.agent_snapshot["name"] == "SuperAgent"
+
+    request = requests[0]
+    assert request.allowed_tools == ()
+    assert request.mcp_server_url is None
+    assert request.external_mcp_servers == ()
+    assert "SuperAgent" in request.goal
+    assert any(
+        "SuperAgent 角色说明" in item
+        for item in request.context_materials
+    )

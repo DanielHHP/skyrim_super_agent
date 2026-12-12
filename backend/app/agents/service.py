@@ -447,6 +447,39 @@ class AgentService:
             "connector_snapshots": connector_snapshots,
         }
 
+    def snapshot_for_super_agent_sync(
+        self,
+        database: Any,
+        *,
+        owner_identity: str,
+        company_id: str | None = None,
+        purpose: str = "inbox_analysis",
+        for_update: bool = False,
+    ) -> dict[str, Any]:
+        query = select(AgentRecord).where(
+            AgentRecord.owner_identity == owner_identity,
+            AgentRecord.kind == "super",
+            AgentRecord.status == "active",
+        )
+        if company_id is not None:
+            query = query.where(AgentRecord.company_id == company_id)
+        if for_update:
+            query = query.with_for_update()
+        agent = database.scalar(query)
+        if agent is None:
+            raise AgentServiceError(
+                503,
+                "SUPER_AGENT_UNAVAILABLE",
+                "the owner's SuperAgent is unavailable",
+            )
+        return self.snapshot_for_agent_sync(
+            database,
+            agent.id,
+            owner_identity=owner_identity,
+            purpose=purpose,
+            for_update=for_update,
+        )
+
     def validate_snapshot_current_sync(
         self,
         database: Any,

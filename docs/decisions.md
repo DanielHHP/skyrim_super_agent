@@ -387,3 +387,14 @@
   版本、长度和请求 ID。输出先进入有界完整段缓冲，再脱敏流式投递。
 - 影响：跨 Runtime 分片的固定前缀密钥不会先发后补救；超限段隐藏整段。
   文件、CLI 私有上下文和任意编码仍是明确未覆盖边界。
+
+## D-052：Inbox 分析绑定 owner 的 SuperAgent
+
+- 背景：第 13 节要求事件批次交由员工的 SuperAgent 处理，原实现只使用固定
+  Inbox 分析提示词和 Runtime 默认配置，无法证明运行主体。
+- 决策：Batch 领取事务锁定 owner 唯一的 active SuperAgent，解析
+  `inbox_analysis` 执行配置；`inbox_runs` 保存 Agent ID、revision、执行配置
+  引用和安全快照，Runtime 注入 SuperAgent 角色资料并保持零工具。
+- 影响：SuperAgent 不可用时不领取 Batch；分析 Run 不继承 Chat Session、MCP
+  grant 或 Connector。`task_candidate` 确认后仍由服务端选择的普通 Agent 执行
+  Task，历史 Run 的 Agent 字段保持为空。

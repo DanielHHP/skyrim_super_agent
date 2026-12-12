@@ -254,7 +254,8 @@ export default function InboxPage() {
           <span className="eyebrow">INBOX</span>
           <h1>收件箱</h1>
           <p>
-            受控 Mock 消息先保存、过滤和固定批次，再由独立后台分析形成可检查建议。
+            受控 Mock 消息先保存、过滤和固定批次，再由 SuperAgent
+            独立后台分析形成可检查建议。
           </p>
         </div>
         <span className="inbox-mode-chip">Mock 教学来源</span>
@@ -587,6 +588,13 @@ export default function InboxPage() {
               <strong>
                 {run.purpose} · {run.status}
               </strong>
+              {run.agent && (
+                <span>
+                  {run.agent.name || "SuperAgent"} ·{" "}
+                  {run.agent.kind || "agent"} rev{" "}
+                  {run.agent.revision ?? "—"}
+                </span>
+              )}
               <span>
                 Mock / {run.environment} · 清理{" "}
                 {run.cleanup_confirmed === null

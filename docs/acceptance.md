@@ -2,6 +2,7 @@
 
 初次验收：2026-12-07（第 13 节）；2026-12-08 补充统一任务草案；
 2026-12-09 补充第 14 节身份、协作与项目、第 15 节成本优化与审计；
+2026-12-12 补正 Inbox 分析由员工 SuperAgent 执行；
 历史记录保留原验收日期
 
 ## 第 15 节：成本优化与审计
@@ -12,9 +13,9 @@
 | --- | --- | --- |
 | Python 编译 | `uv run python -m compileall -q app migrations tests` | 通过 |
 | Alembic 一致性 | `uv run alembic check` | `No new upgrade operations detected.` |
-| 主库迁移 | `uv run alembic upgrade head` | 通过，`0012 (head)` |
+| 主库迁移 | `uv run alembic upgrade head` | 通过，`0013 (head)` |
 | 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过 |
-| 后端完整测试 | `uv run pytest -q` | `134 passed, 2 skipped`；跳过项为显式 Docker 集成 |
+| 后端完整测试 | `uv run pytest -q` | `135 passed, 2 skipped`；跳过项为显式 Docker 集成 |
 | 第 15 节专项测试 | `uv run pytest -q tests/test_cost_audit_api.py` | 7 passed |
 | 前端测试 | `npm test` | 23 passed |
 | 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
@@ -113,15 +114,28 @@
 
 ## 第 13 节：Inbox、事件队列与任务 AI 执行
 
+### 2026-12-12 SuperAgent 分析补正
+
+- 每个到期固定 Batch 在领取事务内锁定当前 owner 唯一的 active SuperAgent；
+  分析 Run 保存 Agent ID、revision、执行配置引用和安全快照。
+- `inbox_analysis` 的 cost admission、CLI/model/environment 和 Runtime 角色资料
+  均来自该 SuperAgent，不再使用 Runtime 默认值或普通 Task Agent。
+- Runtime 仍使用独立工作区，`allowed_tools=()`，不继承 Chat Session、MCP grant
+  或 Connector；`task_candidate` 确认后仍由普通执行 Agent 运行 Task。
+- `0013` 可从空库升级、降级到 `0012` 并再次升级；历史 Run 的 Agent 字段保持
+  为空，不伪造 SuperAgent 归属。
+- 批次详情返回真实 `agent` 摘要；后端新增测试验证 owner SuperAgent、角色资料、
+  零工具请求和普通 Task 执行 Agent 的职责分离。
+
 ### 自动化结果
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
 | Python 编译 | `python -m py_compile $(rg --files app migrations | tr '\n' ' ')` | 通过 |
 | Alembic 一致性 | `uv run alembic check` | `No new upgrade operations detected.` |
-| 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过，迁移到 `0009 (head)` |
-| 后端完整测试 | `uv run pytest -q` | 123 passed，1 个可选 Docker Runtime 项跳过 |
-| 前端测试 | `npm test` | 20 passed |
+| 空库升级/降级/再升级 | `uv run pytest -q tests/test_migration.py` | 通过，迁移到 `0013 (head)` |
+| 后端完整测试 | `uv run pytest -q` | 135 passed，2 个显式 Docker 集成跳过 |
+| 前端测试 | `npm test` | 23 passed |
 | 前端生产构建 | `npm run build` | TypeScript + Vite 通过 |
 | Compose 配置 | `docker compose config --quiet` | 通过 |
 | 后端镜像 | `docker compose build backend` | 通过；默认阿里云 PyPI |
